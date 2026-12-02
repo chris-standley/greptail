@@ -65,7 +65,10 @@ fn history_button(ui: &mut egui::Ui, id: &str, list: &[String]) -> Option<String
 }
 
 struct FileEntry {
+    /// The file on disk (the archive, for a file inside a .zip).
     path: PathBuf,
+    /// The name shown and exported: `path`, or `path/member` inside a .zip.
+    shown: PathBuf,
     /// The rows of this file inside `GrepView::rows`; a file's rows are contiguous.
     rows: Range<usize>,
     /// Matching lines, not counting context lines.
@@ -159,8 +162,13 @@ impl GrepView {
                     self.matches += matches;
                     self.rows
                         .extend(f.lines.into_iter().map(|line| Row { file, line }));
+                    let shown = match &f.member {
+                        Some(m) => f.path.join(m),
+                        None => f.path.clone(),
+                    };
                     self.files.push(FileEntry {
                         path: f.path,
+                        shown,
                         rows: start..self.rows.len(),
                         matches,
                     });
@@ -184,7 +192,7 @@ impl GrepView {
     /// search ends, order them by path so the list is stable.
     fn sort_by_path(&mut self) {
         let mut order: Vec<usize> = (0..self.files.len()).collect();
-        order.sort_by(|&a, &b| self.files[a].path.cmp(&self.files[b].path));
+        order.sort_by(|&a, &b| self.files[a].shown.cmp(&self.files[b].shown));
         let mut old_rows: Vec<Option<Row>> = std::mem::take(&mut self.rows)
             .into_iter()
             .map(Some)
@@ -201,6 +209,7 @@ impl GrepView {
             }
             self.files.push(FileEntry {
                 path: entry.path,
+                shown: entry.shown,
                 rows: start..self.rows.len(),
                 matches: entry.matches,
             });
@@ -404,6 +413,11 @@ impl GrepView {
                     ui.checkbox(&mut self.opts.invert, "Lines not matching")
                         .on_hover_text("List the lines that do not contain the text");
                     ui.checkbox(&mut self.opts.subfolders, "Include subfolders");
+                    ui.checkbox(&mut self.opts.archives, "Inside .gz and .zip")
+                        .on_hover_text(
+                            "Also search compressed files. File name patterns apply to the \
+                             files inside them (app.log.gz counts as app.log).",
+                        );
                     ui.separator();
                     ui.label("Context lines:");
                     ui.add(egui::DragValue::new(&mut self.opts.context_lines).range(0..=20))
@@ -488,10 +502,10 @@ impl GrepView {
             |ui, range| {
                 for i in range {
                     let f = &self.files[i];
-                    let text = format!("{} ({})", display_path(&f.path, &roots), f.matches);
+                    let text = format!("{} ({})", display_path(&f.shown, &roots), f.matches);
                     let r = ui
                         .add(egui::Button::selectable(self.file_filter == Some(i), text).truncate())
-                        .on_hover_text(f.path.display().to_string());
+                        .on_hover_text(f.shown.display().to_string());
                     if r.clicked() {
                         self.file_filter = Some(i);
                     }
@@ -554,7 +568,7 @@ impl GrepView {
         self.visible_rows().map(|i| {
             let r = &self.rows[i];
             (
-                self.files[r.file].path.as_path(),
+                self.files[r.file].shown.as_path(),
                 r.line.line_number,
                 r.line.text.as_str(),
                 r.line.context,
@@ -644,6 +658,7 @@ impl GrepView {
                     let idx = visible.start + row.index();
                     let r = &self.rows[idx];
                     let path = &self.files[r.file].path;
+                    let shown = &self.files[r.file].shown;
                     let selected = self.selected == Some(idx);
                     row.set_selected(selected);
                     let style = if selected {
@@ -658,9 +673,9 @@ impl GrepView {
                     };
                     row.col(|ui| {
                         paint_style(ui, style);
-                        let name = path.file_name().unwrap_or(path.as_os_str());
+                        let name = shown.file_name().unwrap_or(shown.as_os_str());
                         ui.label(RichText::new(name.to_string_lossy()).color(text_color))
-                            .on_hover_text(path.display().to_string());
+                            .on_hover_text(shown.display().to_string());
                     });
                     row.col(|ui| {
                         paint_style(ui, style);
