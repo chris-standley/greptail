@@ -85,6 +85,8 @@ cargo run --release
   the list).
 - **List files without a match** lists the text files that don't contain the
   text at all (binary files are skipped), ready to copy or save from Export.
+- Right-click a result or a file in the list > **Follow in Tail** to watch that
+  file grow.
 - **Within results** narrows the table to the lines that contain a text or
   regex (or don't) without searching again.
 - **Export** the shown results (all files or the file selected in the list,

@@ -4,6 +4,7 @@
 
 - Highlighting rules: Export… to a `.greptail-rules` file and Import… to add
   rules from one, so a team can share the same colours and alerts.
+- Grep: right-click a result or a file > Follow in Tail opens it in Tail.
 - Grep: List files without a match shows the text files that don't contain
   the text, instead of matching lines.
 - Tail: Newest in folder… follows the newest file matching a pattern in a

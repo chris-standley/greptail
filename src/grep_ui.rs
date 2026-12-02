@@ -181,6 +181,8 @@ pub struct GrepView {
     generation: u64,
     /// The last search listed files without a match rather than lines.
     without: bool,
+    /// A file the user asked to follow in Tail; the app takes it.
+    pub follow_request: Option<PathBuf>,
     /// Index into `rows`.
     selected: Option<usize>,
     scroll_to_selected: bool,
@@ -815,7 +817,12 @@ impl GrepView {
                     if r.clicked() {
                         self.file_filter = Some(i);
                     }
-                    r.context_menu(|ui| file_menu(ui, &f.path, None));
+                    r.context_menu(|ui| {
+                        if followable(&f.path, &f.shown) && follow_button(ui) {
+                            self.follow_request = Some(f.path.clone());
+                        }
+                        file_menu(ui, &f.path, None);
+                    });
                 }
             },
         );
@@ -1012,6 +1019,7 @@ impl GrepView {
         }
 
         let mut clicked = None;
+        let mut follow = None;
         table
             .header(20.0, |mut header| {
                 header.col(|ui| {
@@ -1072,6 +1080,9 @@ impl GrepView {
                         if ui.button("Copy line").clicked() {
                             ui.ctx().copy_text(r.line.text.clone());
                         }
+                        if followable(path, shown) && follow_button(ui) {
+                            follow = Some(path.clone());
+                        }
                         // Lines inside archives can't be opened at a line.
                         let line = (shown == path).then_some(r.line.line_number);
                         file_menu(ui, path, line);
@@ -1080,6 +1091,9 @@ impl GrepView {
             });
         if let Some(c) = clicked {
             self.selected = Some(c);
+        }
+        if follow.is_some() {
+            self.follow_request = follow;
         }
     }
 
@@ -1112,6 +1126,20 @@ fn paint_style(ui: &egui::Ui, style: Option<Style>) {
             s.background,
         );
     }
+}
+
+/// Whether a result's file can be followed in Tail: not compressed.
+fn followable(path: &Path, shown: &Path) -> bool {
+    path == shown
+        && !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gz") || e.eq_ignore_ascii_case("zip"))
+}
+
+fn follow_button(ui: &mut egui::Ui) -> bool {
+    ui.button("Follow in Tail")
+        .on_hover_text("Open this file in Tail to watch new lines arrive")
+        .clicked()
 }
 
 pub fn file_menu(ui: &mut egui::Ui, path: &Path, line: Option<u64>) {
@@ -1249,6 +1277,16 @@ pub fn fmt_count(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_files_can_be_followed() {
+        let p = Path::new("/logs/app.log");
+        assert!(followable(p, p));
+        let gz = Path::new("/logs/app.log.GZ");
+        assert!(!followable(gz, gz));
+        let zip = Path::new("/logs/old.zip");
+        assert!(!followable(zip, &zip.join("app.log")));
+    }
 
     #[test]
     fn counts_get_separators() {
