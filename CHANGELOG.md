@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Grep: optionally search inside .gz and .zip files. File name patterns
+  apply to what's inside (app.log.gz counts as app.log; each file in a .zip
+  is matched by its own name).
 - Grep: show up to 20 context lines before and after each match, dimmed.
   Counts still count only matches. Exports mark context lines (`-` in text,
   a Type column in CSV).
