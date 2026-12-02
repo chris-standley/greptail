@@ -63,6 +63,9 @@ cargo run --release
 - Only search files larger or smaller than a size (`500KB`, `2MB`) or
   modified within a time (`30m`, `12h`, `7d`).
 - The ▾ buttons list the last 20 search texts, folders and file patterns.
+- **Saved searches** keeps named searches (text, folders, file names, limits
+  and options). Pick one to fill in the form; saving under an existing name
+  replaces it.
 - Searches every file, including hidden and git-ignored ones, using all CPU
   cores. Binary files are skipped. UTF-16 files with a byte-order mark are
   decoded.

@@ -28,6 +28,28 @@ pub struct History {
 
 const HISTORY_LEN: usize = 20;
 
+/// A named set of search options the user saved.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SavedSearch {
+    pub name: String,
+    pub opts: SearchOptions,
+}
+
+/// Adds `opts` under `name`, replacing a saved search of the same name.
+/// Kept sorted by name.
+fn save_search(saved: &mut Vec<SavedSearch>, name: &str, opts: &SearchOptions) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    saved.retain(|s| !s.name.eq_ignore_ascii_case(name));
+    saved.push(SavedSearch {
+        name: name.to_owned(),
+        opts: opts.clone(),
+    });
+    saved.sort_by_key(|s| s.name.to_lowercase());
+}
+
 fn remember(list: &mut Vec<String>, value: &str) {
     if value.trim().is_empty() {
         return;
@@ -90,6 +112,9 @@ struct Running {
 pub struct GrepView {
     pub opts: SearchOptions,
     pub history: History,
+    pub saved: Vec<SavedSearch>,
+    /// Name typed in the Saved searches menu.
+    save_name: String,
     /// Encoding label for files without a byte-order mark, from Settings.
     pub encoding: String,
     files: Vec<FileEntry>,
@@ -435,6 +460,8 @@ impl GrepView {
                             "Also search compressed files. File name patterns apply to the \
                              files inside them (app.log.gz counts as app.log).",
                         );
+                    ui.separator();
+                    self.saved_menu(ui);
                 });
                 ui.end_row();
             });
@@ -445,6 +472,79 @@ impl GrepView {
         if submit && !running {
             self.start(ui.ctx());
         }
+    }
+
+    fn saved_menu(&mut self, ui: &mut egui::Ui) {
+        // Stay open while typing a name; close on a click outside or a load.
+        let config = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let (response, _) = egui::containers::menu::MenuButton::new("Saved searches")
+            .config(config)
+            .ui(ui, |ui| {
+                ui.set_min_width(280.0);
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.save_name)
+                            .desired_width(180.0)
+                            .hint_text("Name"),
+                    );
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let can_save = !self.save_name.trim().is_empty();
+                    if ui
+                        .add_enabled(can_save, egui::Button::new("Save"))
+                        .on_hover_text("Save the search text, folders, file names and options")
+                        .clicked()
+                        || (enter && can_save)
+                    {
+                        save_search(&mut self.saved, &self.save_name, &self.opts);
+                        self.save_name.clear();
+                    }
+                });
+                if self.saved.is_empty() {
+                    ui.weak("No saved searches yet.");
+                    return;
+                }
+                ui.separator();
+                let mut load = None;
+                let mut delete = None;
+                for (i, s) in self.saved.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(egui::Button::new("×").small().frame(false))
+                            .on_hover_text("Delete")
+                            .clicked()
+                        {
+                            delete = Some(i);
+                        }
+                        let tip = format!(
+                            "{}\nin {}{}",
+                            s.opts.pattern,
+                            s.opts.folders,
+                            if s.opts.include.is_empty() {
+                                String::new()
+                            } else {
+                                format!("\nfiles {}", s.opts.include)
+                            }
+                        );
+                        if ui
+                            .add(egui::Button::new(&s.name).frame(false))
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            load = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = load {
+                    self.opts = self.saved[i].opts.clone();
+                    self.save_name = self.saved[i].name.clone();
+                    ui.close();
+                }
+                if let Some(i) = delete {
+                    self.saved.remove(i);
+                }
+            });
+        response.on_hover_text("Save this search, or fill the form from a saved one");
     }
 
     fn status_ui(&mut self, ui: &mut egui::Ui) {
@@ -964,5 +1064,26 @@ mod tests {
             .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
             .collect();
         assert_eq!(parts, ["an ", "error", " and an ", "error", ""]);
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+
+    #[test]
+    fn saving_replaces_same_name_and_sorts() {
+        let mut saved = Vec::new();
+        let opts = |p: &str| SearchOptions {
+            pattern: p.into(),
+            ..Default::default()
+        };
+        save_search(&mut saved, "Errors", &opts("ERROR"));
+        save_search(&mut saved, "  apache ", &opts("GET"));
+        save_search(&mut saved, "errors", &opts("ERROR|FATAL"));
+        save_search(&mut saved, "   ", &opts("x"));
+        let names: Vec<_> = saved.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["apache", "errors"]);
+        assert_eq!(saved[1].opts.pattern, "ERROR|FATAL");
     }
 }

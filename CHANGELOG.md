@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grep: Saved searches menu to save the whole form under a name and fill it
+  back in later. Remembered between runs.
 - Tail: an "All files" tab shows new lines from every open file in the order
   they arrive, with the file name beside each line. It is remembered
   between runs.
