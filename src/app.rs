@@ -162,6 +162,10 @@ impl eframe::App for GreptailApp {
             Mode::Grep => self.grep.ui(ui, &mut self.highlighting),
             Mode::Tail => self.tail.ui(ui, &mut self.highlighting),
         }
+        if let Some(path) = self.grep.follow_request.take() {
+            self.tail.open(path, ui.ctx());
+            self.mode = Mode::Tail;
+        }
         if self.settings_open {
             self.settings_window(ui.ctx());
         }
