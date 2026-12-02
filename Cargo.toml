@@ -3,6 +3,8 @@ name = "greptail"
 version = "0.1.0"
 edition = "2024"
 description = "Portable GUI for searching (grep) and following (tail) text files"
+license-file = "LICENSE"
+repository = "https://github.com/chris-standley/greptail"
 publish = false
 
 [dependencies]

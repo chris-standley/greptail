@@ -163,3 +163,24 @@ Ctrl on Windows, Cmd on a Mac.
 | Double-click | Open in editor at the line | Open in editor at the line |
 
 More features are listed in `CHANGELOG.md` as they are finished.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please run `cargo test` and
+`cargo clippy --all-targets` before opening a pull request.
+
+## License
+
+Greptail is source-available under the
+[GNU GPL version 3](COPYING) with the
+[Commons Clause](https://commonsclause.com/) condition added (see
+[LICENSE](LICENSE)). In plain words:
+
+- **Use it for free**, at home or at work, including in a business.
+- **Change it** as you like.
+- **Share your changes:** if you give a changed version to anyone else, you
+  must give them its full source code under the same license.
+- **Don't sell it:** you may not sell Greptail, or a product or service
+  whose value comes mainly from it.
+
+Contributions are accepted under the same license.
