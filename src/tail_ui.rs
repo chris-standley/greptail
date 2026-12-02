@@ -1,6 +1,5 @@
 //! The Tail view: follow several files at once, one tab each.
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,18 +8,25 @@ use std::sync::mpsc::{self, Receiver};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use crate::grep_ui::{file_menu, fmt_count};
+use grep_regex::RegexMatcher;
+
+use crate::grep_ui::{MATCH_BG, file_menu, fmt_count, highlight_job};
 use crate::rules_ui::Highlighting;
+use crate::search::{self, SearchOptions};
 use crate::sound;
 use crate::tail::{self, Update};
+use crate::tail_buffer::{Filter, LineBuffer};
 
 /// Lines kept per file; older ones are dropped as new ones arrive.
 pub const MAX_LINES: usize = 1_000_000;
 
 struct Tab {
     path: PathBuf,
-    /// (line number, text)
-    lines: VecDeque<(u64, String)>,
+    lines: LineBuffer,
+    /// The filter as typed; `applied_filter` is what `lines` uses now.
+    filter: SearchOptions,
+    applied_filter: SearchOptions,
+    filter_error: Option<String>,
     rx: Receiver<Update>,
     stop: Arc<AtomicBool>,
     follow: bool,
@@ -32,6 +38,8 @@ struct Tab {
     error: Option<String>,
     resets: u32,
     selected: Option<u64>,
+    /// Scroll to this line on the next frame.
+    scroll_to: Option<u64>,
 }
 
 impl Tab {
@@ -42,7 +50,10 @@ impl Tab {
         tail::spawn(&path, stop.clone(), tx, move || ctx.request_repaint());
         Self {
             path,
-            lines: VecDeque::new(),
+            lines: LineBuffer::default(),
+            filter: SearchOptions::default(),
+            applied_filter: SearchOptions::default(),
+            filter_error: None,
             rx,
             stop,
             follow: true,
@@ -52,6 +63,7 @@ impl Tab {
             error: None,
             resets: 0,
             selected: None,
+            scroll_to: None,
         }
     }
 
@@ -60,6 +72,29 @@ impl Tab {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.path.display().to_string())
+    }
+
+    /// Rebuilds the filtered view if the filter was edited.
+    fn apply_filter(&mut self) {
+        if self.filter == self.applied_filter {
+            return;
+        }
+        self.applied_filter = self.filter.clone();
+        self.filter_error = None;
+        if self.filter.pattern.is_empty() {
+            self.lines.set_filter(None);
+            return;
+        }
+        match search::build_matcher(&self.filter) {
+            Ok(matcher) => self.lines.set_filter(Some(Filter {
+                matcher,
+                invert: self.filter.invert,
+            })),
+            Err(e) => {
+                self.filter_error = Some(e);
+                self.lines.set_filter(None);
+            }
+        }
     }
 }
 
@@ -73,6 +108,10 @@ impl Drop for Tab {
 pub struct TailView {
     tabs: Vec<Tab>,
     active: usize,
+    find: SearchOptions,
+    /// `find` compiled, and the options it was compiled from.
+    find_matcher: Option<(SearchOptions, Result<RegexMatcher, String>)>,
+    find_status: Option<String>,
 }
 
 impl TailView {
@@ -114,10 +153,9 @@ impl TailView {
                             if !initial && highlighting.compiled.alerts_on(&text) {
                                 alert = true;
                             }
-                            tab.lines.push_back((first_line + n as u64, text));
+                            tab.lines.push(first_line + n as u64, text);
                         }
-                        let excess = tab.lines.len().saturating_sub(MAX_LINES);
-                        tab.lines.drain(..excess);
+                        tab.lines.trim(MAX_LINES);
                         if !initial && !shown {
                             tab.unseen = true;
                         }
@@ -153,6 +191,105 @@ impl TailView {
         });
     }
 
+    /// The compiled find pattern, if there is a valid one.
+    fn find_matcher(&mut self) -> Option<&RegexMatcher> {
+        if self.find.pattern.is_empty() {
+            return None;
+        }
+        if self
+            .find_matcher
+            .as_ref()
+            .is_none_or(|(o, _)| *o != self.find)
+        {
+            self.find_matcher = Some((self.find.clone(), search::build_matcher(&self.find)));
+        }
+        self.find_matcher
+            .as_ref()
+            .and_then(|(_, m)| m.as_ref().ok())
+    }
+
+    fn find_next(&mut self, forward: bool) {
+        let Some(matcher) = self.find_matcher().cloned() else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        match tab.lines.find(&matcher, tab.selected, forward) {
+            Some(n) => {
+                tab.selected = Some(n);
+                tab.scroll_to = Some(n);
+                tab.follow = false;
+                let count = tab.lines.count(&matcher);
+                self.find_status = Some(format!("{} matching lines", fmt_count(count as u64)));
+            }
+            None => self.find_status = Some("Not found".into()),
+        }
+    }
+
+    fn filter_find_ui(&mut self, ui: &mut egui::Ui) {
+        let mut find = None;
+        ui.horizontal(|ui| {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                ui.label("Filter:");
+                let mut edit = egui::TextEdit::singleline(&mut tab.filter.pattern)
+                    .desired_width(200.0)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("Show only lines containing…");
+                if tab.filter_error.is_some() {
+                    edit = edit.text_color(ui.visuals().error_fg_color);
+                }
+                let r = ui.add(edit);
+                if let Some(e) = &tab.filter_error {
+                    r.on_hover_text(e);
+                }
+                ui.checkbox(&mut tab.filter.regex, "Regex");
+                ui.checkbox(&mut tab.filter.match_case, "Case");
+                ui.checkbox(&mut tab.filter.invert, "Not matching")
+                    .on_hover_text("Show the lines that do not match instead");
+                tab.apply_filter();
+            }
+            ui.separator();
+            ui.label("Find:");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.find.pattern)
+                    .desired_width(200.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+            if r.changed() {
+                self.find_status = None;
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                find = Some(!ui.input(|i| i.modifiers.shift));
+                r.request_focus();
+            }
+            ui.checkbox(&mut self.find.regex, "Regex");
+            ui.checkbox(&mut self.find.match_case, "Case");
+            if ui
+                .button("▲")
+                .on_hover_text("Previous (Shift+F3)")
+                .clicked()
+            {
+                find = Some(false);
+            }
+            if ui.button("▼").on_hover_text("Next (F3)").clicked() {
+                find = Some(true);
+            }
+            let invalid = !self.find.pattern.is_empty() && self.find_matcher().is_none();
+            if invalid {
+                ui.colored_label(ui.visuals().error_fg_color, "Invalid pattern");
+            } else if let Some(status) = &self.find_status {
+                ui.weak(status);
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::F3)) {
+            find = Some(!ui.input(|i| i.modifiers.shift));
+        }
+        if let Some(forward) = find {
+            self.find_next(forward);
+        }
+    }
+
     fn toolbar_ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -185,6 +322,8 @@ impl TailView {
         if !self.tabs.is_empty() {
             ui.add_space(2.0);
             self.tabs_ui(ui);
+            ui.add_space(2.0);
+            self.filter_find_ui(ui);
         }
         ui.add_space(2.0);
     }
@@ -249,8 +388,16 @@ impl TailView {
             };
             ui.label(tab.path.display().to_string());
             ui.separator();
-            ui.label(format!("{} lines", fmt_count(tab.lines.len() as u64)));
-            if tab.lines.len() >= MAX_LINES {
+            if tab.lines.is_filtered() {
+                ui.label(format!(
+                    "{} of {} lines shown",
+                    fmt_count(tab.lines.len() as u64),
+                    fmt_count(tab.lines.total() as u64)
+                ));
+            } else {
+                ui.label(format!("{} lines", fmt_count(tab.lines.total() as u64)));
+            }
+            if tab.lines.total() >= MAX_LINES {
                 ui.weak(format!(
                     "(only the newest {} are kept)",
                     fmt_count(MAX_LINES as u64)
@@ -271,6 +418,7 @@ impl TailView {
     }
 
     fn table_ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
+        let find = self.find_matcher().cloned();
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -281,13 +429,19 @@ impl TailView {
         if !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
             && let Some(sel) = tab.selected
-            && let Some((_, text)) = tab.lines.iter().find(|(n, _)| *n == sel)
+            && let Some((_, text)) = tab.lines.position(sel).and_then(|p| tab.lines.get(p))
         {
             ui.ctx().copy_text(text.clone());
         }
 
         let mut clicked = None;
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui);
+        if let Some(n) = tab.scroll_to.take()
+            && let Some(p) = tab.lines.position(n)
+        {
+            table = table.scroll_to_row(p, Some(egui::Align::Center));
+        }
+        table
             .id_salt(&tab.path)
             .striped(true)
             .resizable(true)
@@ -306,7 +460,9 @@ impl TailView {
             })
             .body(|body| {
                 body.rows(row_height, tab.lines.len(), |mut row| {
-                    let (number, text) = &tab.lines[row.index()];
+                    let Some((number, text)) = tab.lines.get(row.index()) else {
+                        return;
+                    };
                     let selected = tab.selected == Some(*number);
                     row.set_selected(selected);
                     let style = if selected {
@@ -332,11 +488,12 @@ impl TailView {
                     });
                     row.col(|ui| {
                         paint(ui);
-                        ui.add(
-                            egui::Label::new(RichText::new(text).font(mono.clone()).color(color))
-                                .truncate()
-                                .selectable(false),
-                        );
+                        let ranges = find
+                            .as_ref()
+                            .map(|m| search::match_ranges(m, text))
+                            .unwrap_or_default();
+                        let job = highlight_job(text, &ranges, mono.clone(), color, MATCH_BG);
+                        ui.add(egui::Label::new(job).truncate().selectable(false));
                     });
                     let resp = row.response();
                     if resp.clicked() || resp.secondary_clicked() {
