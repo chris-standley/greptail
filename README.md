@@ -163,3 +163,22 @@ Ctrl on Windows, Cmd on a Mac.
 | Double-click | Open in editor at the line | Open in editor at the line |
 
 More features are listed in `CHANGELOG.md` as they are finished.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please run `cargo test` and
+`cargo clippy --all-targets` before opening a pull request.
+
+## License
+
+Greptail is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in Greptail by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.
