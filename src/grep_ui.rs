@@ -88,6 +88,43 @@ fn history_button(ui: &mut egui::Ui, id: &str, list: &[String]) -> Option<String
     picked
 }
 
+/// Order of the file list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FileSort {
+    #[default]
+    Name,
+    Matches,
+    Modified,
+}
+
+impl FileSort {
+    fn label(self) -> &'static str {
+        match self {
+            FileSort::Name => "Name",
+            FileSort::Matches => "Most matches",
+            FileSort::Modified => "Newest first",
+        }
+    }
+}
+
+/// Indexes into `files` in display order. Ties keep name order.
+fn file_order(
+    files: &[(&Path, usize, Option<std::time::SystemTime>)],
+    sort: FileSort,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    match sort {
+        FileSort::Name => order.sort_by(|&a, &b| files[a].0.cmp(files[b].0)),
+        FileSort::Matches => {
+            order.sort_by(|&a, &b| files[b].1.cmp(&files[a].1).then(files[a].0.cmp(files[b].0)))
+        }
+        FileSort::Modified => {
+            order.sort_by(|&a, &b| files[b].2.cmp(&files[a].2).then(files[a].0.cmp(files[b].0)))
+        }
+    }
+    order
+}
+
 struct FileEntry {
     /// The file on disk (the archive, for a file inside a .zip).
     path: PathBuf,
@@ -97,6 +134,8 @@ struct FileEntry {
     rows: Range<usize>,
     /// Matching lines, not counting context lines.
     matches: usize,
+    /// Looked up the first time the list is sorted by date.
+    modified: Option<Option<std::time::SystemTime>>,
 }
 
 struct Row {
@@ -125,6 +164,10 @@ pub struct GrepView {
     matches: usize,
     /// Index into `files` when the table shows a single file.
     file_filter: Option<usize>,
+    pub file_sort: FileSort,
+    /// `files` indexes in list order, and what it was built for.
+    file_order: Vec<usize>,
+    file_order_key: Option<(FileSort, u64, usize)>,
     /// "Within results": narrows the table to rows that match (or don't).
     refine: SearchOptions,
     refine_error: Option<String>,
@@ -213,6 +256,7 @@ impl GrepView {
                         shown,
                         rows: start..self.rows.len(),
                         matches,
+                        modified: None,
                     });
                 }
                 SearchEvent::Error { path, message } => self.errors.push((path, message)),
@@ -255,6 +299,7 @@ impl GrepView {
                 shown: entry.shown,
                 rows: start..self.rows.len(),
                 matches: entry.matches,
+                modified: entry.modified,
             });
         }
     }
@@ -265,6 +310,27 @@ impl GrepView {
             Some(f) => self.files[f].rows.clone(),
             None => 0..self.rows.len(),
         }
+    }
+
+    fn update_file_order(&mut self) {
+        let key = (self.file_sort, self.generation, self.files.len());
+        if self.file_order_key == Some(key) {
+            return;
+        }
+        if self.file_sort == FileSort::Modified {
+            for f in &mut self.files {
+                if f.modified.is_none() {
+                    f.modified = Some(std::fs::metadata(&f.path).and_then(|m| m.modified()).ok());
+                }
+            }
+        }
+        let keys: Vec<_> = self
+            .files
+            .iter()
+            .map(|f| (f.shown.as_path(), f.matches, f.modified.flatten()))
+            .collect();
+        self.file_order = file_order(&keys, self.file_sort);
+        self.file_order_key = Some(key);
     }
 
     fn refining(&self) -> bool {
@@ -665,8 +731,22 @@ impl GrepView {
 
     fn files_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.strong("Files");
+        ui.horizontal(|ui| {
+            ui.strong("Files");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("file_sort")
+                    .selected_text(self.file_sort.label())
+                    .show_ui(ui, |ui| {
+                        for s in [FileSort::Name, FileSort::Matches, FileSort::Modified] {
+                            ui.selectable_value(&mut self.file_sort, s, s.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Order of the file list");
+            });
+        });
         ui.separator();
+        self.update_file_order();
         let roots: Vec<PathBuf> = search::split_list(&self.opts.folders)
             .map(PathBuf::from)
             .collect();
@@ -685,6 +765,7 @@ impl GrepView {
             self.files.len(),
             |ui, range| {
                 for i in range {
+                    let i = self.file_order[i];
                     let f = &self.files[i];
                     let text = format!("{} ({})", display_path(&f.shown, &roots), f.matches);
                     let r = ui
@@ -1177,5 +1258,24 @@ mod saved_tests {
         let names: Vec<_> = saved.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["apache", "errors"]);
         assert_eq!(saved[1].opts.pattern, "ERROR|FATAL");
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn file_list_orders() {
+        let t = |s| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+        let files = [
+            (Path::new("b.log"), 5, t(100)),
+            (Path::new("a.log"), 5, t(300)),
+            (Path::new("c.log"), 9, None),
+        ];
+        assert_eq!(file_order(&files, FileSort::Name), [1, 0, 2]);
+        assert_eq!(file_order(&files, FileSort::Matches), [2, 1, 0]);
+        assert_eq!(file_order(&files, FileSort::Modified), [1, 0, 2]);
     }
 }
