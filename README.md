@@ -81,6 +81,8 @@ cargo run --release
   match a text or regex. The first matching rule wins.
 - Sort the file list by name, most matches, or newest first (the menu above
   the list).
+- **List files without a match** lists the text files that don't contain the
+  text at all (binary files are skipped), ready to copy or save from Export.
 - **Within results** narrows the table to the lines that contain a text or
   regex (or don't) without searching again.
 - **Export** the shown results (all files or the file selected in the list,

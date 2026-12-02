@@ -47,6 +47,8 @@ pub struct SearchOptions {
     pub context_lines: u8,
     /// Also search inside .gz and .zip files.
     pub archives: bool,
+    /// List the (text) files that contain no match, instead of matching lines.
+    pub files_without_match: bool,
     /// Encoding label for files without a byte-order mark; empty means UTF-8.
     #[serde(skip)]
     pub encoding: String,
@@ -156,14 +158,25 @@ struct CollectCtx<'a> {
     lines_held: &'a AtomicU64,
     hit_limit: &'a AtomicBool,
     cancel: &'a AtomicBool,
+    /// Only find out whether a file matches at all.
+    first_only: bool,
+}
+
+/// What searching one file found.
+struct Collected {
+    lines: Vec<LineMatch>,
+    /// At least one match (also set in `first_only` mode, where `lines` stays empty).
+    found: bool,
+    /// The file looked binary, so the search stopped.
+    binary: bool,
 }
 
 impl<'a> CollectCtx<'a> {
-    /// Runs `search` with a fresh collector and returns the lines it found.
+    /// Runs `search` with a fresh collector and returns what it found.
     fn collect(
         &self,
         search: impl FnOnce(&mut Collector<'a>) -> std::io::Result<()>,
-    ) -> std::io::Result<Vec<LineMatch>> {
+    ) -> std::io::Result<Collected> {
         let mut c = Collector {
             matcher: self.matcher,
             invert: self.invert,
@@ -171,9 +184,16 @@ impl<'a> CollectCtx<'a> {
             lines_held: self.lines_held,
             hit_limit: self.hit_limit,
             cancel: self.cancel,
+            first_only: self.first_only,
+            found: false,
+            binary: false,
         };
         search(&mut c)?;
-        Ok(c.lines)
+        Ok(Collected {
+            lines: c.lines,
+            found: c.found,
+            binary: c.binary,
+        })
     }
 }
 
@@ -202,6 +222,9 @@ struct Collector<'a> {
     lines_held: &'a AtomicU64,
     hit_limit: &'a AtomicBool,
     cancel: &'a AtomicBool,
+    first_only: bool,
+    found: bool,
+    binary: bool,
 }
 
 impl Collector<'_> {
@@ -232,7 +255,16 @@ impl Sink for Collector<'_> {
     type Error = std::io::Error;
 
     fn matched(&mut self, _: &Searcher, m: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        self.found = true;
+        if self.first_only {
+            return Ok(false);
+        }
         Ok(self.push(m.line_number(), m.bytes(), false))
+    }
+
+    fn binary_data(&mut self, _: &Searcher, _: u64) -> Result<bool, Self::Error> {
+        self.binary = true;
+        Ok(false)
     }
 
     fn context(&mut self, _: &Searcher, c: &SinkContext<'_>) -> Result<bool, Self::Error> {
@@ -391,11 +423,17 @@ pub fn run(
         let hit_limit = hit_limit.clone();
         let invert = opts.invert;
         let archives = opts.archives;
+        let without = opts.files_without_match;
+        let context = if without {
+            0
+        } else {
+            opts.context_lines as usize
+        };
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
             .invert_match(invert)
-            .before_context(opts.context_lines as usize)
-            .after_context(opts.context_lines as usize)
+            .before_context(context)
+            .after_context(context)
             .binary_detection(BinaryDetection::quit(0))
             .encoding(
                 Some(crate::encoding::for_label(&opts.encoding))
@@ -449,8 +487,9 @@ pub fn run(
                 lines_held: &lines_held,
                 hit_limit: &hit_limit,
                 cancel: &progress.cancel,
+                first_only: without,
             };
-            let report = |member: Option<String>, result: std::io::Result<Vec<LineMatch>>| {
+            let report = |member: Option<String>, result: std::io::Result<Collected>| {
                 progress.files_searched.fetch_add(1, Ordering::Relaxed);
                 match result {
                     Err(err) => {
@@ -462,11 +501,20 @@ pub fn run(
                             message: err.to_string(),
                         });
                     }
-                    Ok(lines) if !lines.is_empty() => {
+                    // Binary files are skipped either way.
+                    Ok(c) if without && !c.found && !c.binary => {
                         let _ = tx.send(SearchEvent::File(FileResult {
                             path: path.to_owned(),
                             member,
-                            lines,
+                            lines: Vec::new(),
+                        }));
+                        notify();
+                    }
+                    Ok(c) if !without && !c.lines.is_empty() => {
+                        let _ = tx.send(SearchEvent::File(FileResult {
+                            path: path.to_owned(),
+                            member,
+                            lines: c.lines,
                         }));
                         notify();
                     }
@@ -639,6 +687,19 @@ mod tests {
         );
         assert_eq!(a.lines[0].text, "ERROR disk full");
         assert_eq!(a.lines[0].ranges, [(0, 5)]);
+    }
+
+    #[test]
+    fn files_without_match_lists_text_files_only() {
+        let dir = fixture();
+        let mut o = opts(&dir, "disk");
+        o.files_without_match = true;
+        o.context_lines = 3;
+        let (files, errors, _) = search(o);
+        assert!(errors.is_empty(), "{errors:?}");
+        // a.log matches; c.bin is binary.
+        assert_eq!(names(&files), ["b.txt", "e.log", "d.log"]);
+        assert!(files.iter().all(|f| f.lines.is_empty()));
     }
 
     #[test]
