@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Highlighting rules: colour whole lines that match a text or regex, with
+  text and background colours, ordering, enable/disable, and defaults for
+  ERROR and WARN. Rules are remembered between runs.
+- Grep: export the shown results as text (file:line:text), CSV, or matching
+  lines only, or copy them to the clipboard.
 - Grep: search one or more folders (or single files) for text or a regular
   expression, with match case, whole word, lines-not-matching and
   include-subfolders options, plus file name include/exclude patterns.
