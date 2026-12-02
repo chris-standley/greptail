@@ -12,6 +12,10 @@
   a time (e.g. 12h, 7d).
 - Grep: the last 20 search texts, folders and file name patterns are kept in
   ▾ menus beside their fields.
+- Tail: Filter shows only the lines that contain a text or regex (or only
+  those that don't), per file, and keeps applying to new lines.
+- Tail: Find jumps to the next or previous line containing a text or regex
+  (Enter, F3, Shift+F3) and highlights every match.
 - Tail: follow several files at once in tabs, opened with Open file… or by
   dropping files on the window. New lines appear within a quarter second and
   the view follows the end. Handles truncated and replaced (rotated) files,
