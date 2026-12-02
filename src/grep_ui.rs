@@ -1,0 +1,618 @@
+//! The Grep view: a search form, the list of files with matches, and the
+//! table of matching lines.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Instant;
+
+use eframe::egui::{self, Color32, RichText, TextFormat, text::LayoutJob};
+use egui_extras::{Column, TableBuilder};
+
+use crate::search::{self, LineMatch, Progress, SearchEvent, SearchOptions, SearchSummary};
+use crate::system;
+
+struct FileEntry {
+    path: PathBuf,
+    /// The rows of this file inside `GrepView::rows`; a file's rows are contiguous.
+    rows: Range<usize>,
+}
+
+struct Row {
+    file: usize,
+    line: LineMatch,
+}
+
+struct Running {
+    rx: Receiver<SearchEvent>,
+    progress: Arc<Progress>,
+    started: Instant,
+}
+
+#[derive(Default)]
+pub struct GrepView {
+    pub opts: SearchOptions,
+    files: Vec<FileEntry>,
+    rows: Vec<Row>,
+    /// Index into `files` when the table shows a single file.
+    file_filter: Option<usize>,
+    /// Index into `rows`.
+    selected: Option<usize>,
+    scroll_to_selected: bool,
+    running: Option<Running>,
+    last: Option<(SearchSummary, u64)>,
+    errors: Vec<(PathBuf, String)>,
+    show_errors: bool,
+    form_error: Option<String>,
+}
+
+impl GrepView {
+    pub fn new(opts: SearchOptions) -> Self {
+        Self {
+            opts,
+            ..Default::default()
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        if let Err(e) = search::validate(&self.opts) {
+            self.form_error = Some(e);
+            return;
+        }
+        self.form_error = None;
+        self.files.clear();
+        self.rows.clear();
+        self.errors.clear();
+        self.file_filter = None;
+        self.selected = None;
+        self.last = None;
+
+        let (tx, rx) = mpsc::channel();
+        let progress = Arc::new(Progress::default());
+        let opts = self.opts.clone();
+        let p = progress.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || search::run(opts, p, tx, move || ctx.request_repaint()));
+        self.running = Some(Running {
+            rx,
+            progress,
+            started: Instant::now(),
+        });
+    }
+
+    fn stop(&self) {
+        if let Some(r) = &self.running {
+            r.progress.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(running) = &self.running else { return };
+        let mut done = None;
+        while let Ok(ev) = running.rx.try_recv() {
+            match ev {
+                SearchEvent::File(f) => {
+                    let file = self.files.len();
+                    let start = self.rows.len();
+                    self.rows
+                        .extend(f.lines.into_iter().map(|line| Row { file, line }));
+                    self.files.push(FileEntry {
+                        path: f.path,
+                        rows: start..self.rows.len(),
+                    });
+                }
+                SearchEvent::Error { path, message } => self.errors.push((path, message)),
+                SearchEvent::Done(summary) => done = Some(summary),
+            }
+        }
+        if let Some(summary) = done {
+            let searched = running.progress.files_searched.load(Ordering::Relaxed);
+            self.running = None;
+            self.last = Some((summary, searched));
+            self.sort_by_path();
+        } else {
+            // Keep the elapsed time and file counter moving.
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Results arrive in whatever order the worker threads finish; once the
+    /// search ends, order them by path so the list is stable.
+    fn sort_by_path(&mut self) {
+        let mut order: Vec<usize> = (0..self.files.len()).collect();
+        order.sort_by(|&a, &b| self.files[a].path.cmp(&self.files[b].path));
+        let mut old_rows: Vec<Option<Row>> = std::mem::take(&mut self.rows)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let old_files = std::mem::take(&mut self.files);
+        let mut old_files: Vec<Option<FileEntry>> = old_files.into_iter().map(Some).collect();
+        for (new_idx, &old_idx) in order.iter().enumerate() {
+            let entry = old_files[old_idx].take().expect("each file once");
+            let start = self.rows.len();
+            for r in entry.rows.clone() {
+                let mut row = old_rows[r].take().expect("each row once");
+                row.file = new_idx;
+                self.rows.push(row);
+            }
+            self.files.push(FileEntry {
+                path: entry.path,
+                rows: start..self.rows.len(),
+            });
+        }
+    }
+
+    fn visible_rows(&self) -> Range<usize> {
+        match self.file_filter {
+            Some(f) => self.files[f].rows.clone(),
+            None => 0..self.rows.len(),
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        self.handle_keys(&ctx);
+
+        egui::Panel::top("grep_form").show(ui, |ui| self.form_ui(ui));
+        egui::Panel::bottom("grep_status").show(ui, |ui| self.status_ui(ui));
+        egui::Panel::left("grep_files")
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| self.files_ui(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.table_ui(ui));
+
+        if self.show_errors {
+            self.errors_window(&ctx);
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let visible = self.visible_rows();
+        let (up, down, copy) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            )
+        });
+        if visible.is_empty() {
+            return;
+        }
+        if down || up {
+            let next = match self.selected.filter(|s| visible.contains(s)) {
+                None => visible.start,
+                Some(s) if down => (s + 1).min(visible.end - 1),
+                Some(s) => s.saturating_sub(1).max(visible.start),
+            };
+            self.selected = Some(next);
+            self.scroll_to_selected = true;
+        }
+        if copy && let Some(s) = self.selected {
+            ctx.copy_text(self.rows[s].line.text.clone());
+        }
+    }
+
+    fn form_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        let running = self.running.is_some();
+        let mut submit = false;
+        egui::Grid::new("grep_form_grid")
+            .num_columns(2)
+            .spacing([8.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Search for:");
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.opts.pattern)
+                            .desired_width(ui.available_width() - 90.0)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text(if self.opts.regex {
+                                "Regular expression"
+                            } else {
+                                "Text"
+                            }),
+                    );
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if running {
+                        if ui
+                            .add_sized([80.0, 20.0], egui::Button::new("Stop"))
+                            .clicked()
+                        {
+                            self.stop();
+                        }
+                    } else {
+                        submit |= ui
+                            .add_sized([80.0, 20.0], egui::Button::new("Search"))
+                            .clicked();
+                    }
+                });
+                ui.end_row();
+
+                ui.label("In folder:");
+                ui.horizontal(|ui| {
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.opts.folders)
+                                .desired_width(ui.available_width() - 90.0)
+                                .hint_text("Folder or file; separate several with ;"),
+                        )
+                        .on_hover_text("One or more folders or files, separated by ;");
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui
+                        .add_sized([80.0, 20.0], egui::Button::new("Browse…"))
+                        .clicked()
+                    {
+                        let mut dialog = rfd::FileDialog::new();
+                        if let Some(first) = search::split_list(&self.opts.folders).next() {
+                            dialog = dialog.set_directory(first);
+                        }
+                        if let Some(dir) = dialog.pick_folder() {
+                            self.opts.folders = dir.display().to_string();
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label("File names:");
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 70.0) / 2.0;
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.opts.include)
+                                .desired_width(w)
+                                .hint_text("All files, or e.g. *.log;*.txt"),
+                        )
+                        .on_hover_text(
+                            "Only search files whose names match one of these patterns, \
+                             separated by ;. Leave empty to search all files.",
+                        );
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.label("Exclude:");
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.opts.exclude)
+                                .desired_width(w)
+                                .hint_text("e.g. *.gz;archive"),
+                        )
+                        .on_hover_text(
+                            "Skip files and folders whose names match one of these \
+                             patterns, separated by ;.",
+                        );
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                });
+                ui.end_row();
+
+                ui.label("");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.opts.regex, "Regular expression");
+                    ui.checkbox(&mut self.opts.match_case, "Match case");
+                    ui.checkbox(&mut self.opts.whole_word, "Whole word");
+                    ui.checkbox(&mut self.opts.invert, "Lines not matching")
+                        .on_hover_text("List the lines that do not contain the text");
+                    ui.checkbox(&mut self.opts.subfolders, "Include subfolders");
+                });
+                ui.end_row();
+            });
+        if let Some(err) = &self.form_error {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+        }
+        ui.add_space(4.0);
+        if submit && !running {
+            self.start(ui.ctx());
+        }
+    }
+
+    fn status_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let lines = self.rows.len();
+            let files = self.files.len();
+            if let Some(r) = &self.running {
+                ui.spinner();
+                ui.label(format!(
+                    "Searching… {} files searched, {} matching lines in {} files, {:.1} s",
+                    fmt_count(r.progress.files_searched.load(Ordering::Relaxed)),
+                    fmt_count(lines as u64),
+                    fmt_count(files as u64),
+                    r.started.elapsed().as_secs_f32()
+                ));
+            } else if let Some((summary, searched)) = &self.last {
+                let mut text = format!(
+                    "{} matching lines in {} files ({} files searched) in {:.2} s",
+                    fmt_count(lines as u64),
+                    fmt_count(files as u64),
+                    fmt_count(*searched),
+                    summary.elapsed.as_secs_f32()
+                );
+                if summary.cancelled {
+                    text.push_str(" (stopped)");
+                }
+                ui.label(text);
+                if summary.hit_line_limit {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!(
+                            "Stopped at {} lines; narrow the search to see the rest.",
+                            fmt_count(search::MAX_LINES)
+                        ),
+                    );
+                }
+            } else {
+                ui.label("Ready");
+            }
+            if !self.errors.is_empty() {
+                let label = format!("{} could not be read", plural(self.errors.len(), "file"));
+                if ui.link(label).clicked() {
+                    self.show_errors = true;
+                }
+            }
+        });
+    }
+
+    fn files_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.strong("Files");
+        ui.separator();
+        let roots: Vec<PathBuf> = search::split_list(&self.opts.folders)
+            .map(PathBuf::from)
+            .collect();
+        let all_label = format!("All files ({})", fmt_count(self.rows.len() as u64));
+        if ui
+            .selectable_label(self.file_filter.is_none(), all_label)
+            .clicked()
+        {
+            self.file_filter = None;
+        }
+        let row_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+            ui,
+            row_height,
+            self.files.len(),
+            |ui, range| {
+                for i in range {
+                    let f = &self.files[i];
+                    let text = format!("{} ({})", display_path(&f.path, &roots), f.rows.len());
+                    let r = ui
+                        .add(egui::Button::selectable(self.file_filter == Some(i), text).truncate())
+                        .on_hover_text(f.path.display().to_string());
+                    if r.clicked() {
+                        self.file_filter = Some(i);
+                    }
+                    r.context_menu(|ui| file_menu(ui, &f.path));
+                }
+            },
+        );
+    }
+
+    fn table_ui(&mut self, ui: &mut egui::Ui) {
+        let visible = self.visible_rows();
+        if visible.is_empty() {
+            ui.centered_and_justified(|ui| {
+                let msg = if self.running.is_some() {
+                    "Searching…"
+                } else if self.last.is_some() {
+                    "No matches"
+                } else {
+                    ""
+                };
+                ui.weak(msg);
+            });
+            return;
+        }
+
+        let mono = egui::TextStyle::Monospace.resolve(ui.style());
+        let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
+        let highlight_bg = Color32::from_rgb(255, 220, 80);
+        let text_color = ui.visuals().text_color();
+
+        let mut table = TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .sense(egui::Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(180.0).at_least(60.0).clip(true))
+            .column(Column::initial(70.0).at_least(40.0))
+            .column(Column::remainder().clip(true));
+        if self.scroll_to_selected
+            && let Some(s) = self.selected
+        {
+            table = table.scroll_to_row(s - visible.start, None);
+            self.scroll_to_selected = false;
+        }
+
+        let mut clicked = None;
+        table
+            .header(20.0, |mut header| {
+                header.col(|ui| {
+                    ui.strong("File");
+                });
+                header.col(|ui| {
+                    ui.strong("Line");
+                });
+                header.col(|ui| {
+                    ui.strong("Text");
+                });
+            })
+            .body(|body| {
+                body.rows(row_height, visible.len(), |mut row| {
+                    let idx = visible.start + row.index();
+                    let r = &self.rows[idx];
+                    let path = &self.files[r.file].path;
+                    row.set_selected(self.selected == Some(idx));
+                    row.col(|ui| {
+                        let name = path.file_name().unwrap_or(path.as_os_str());
+                        ui.label(name.to_string_lossy())
+                            .on_hover_text(path.display().to_string());
+                    });
+                    row.col(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(r.line.line_number.to_string()).weak());
+                        });
+                    });
+                    row.col(|ui| {
+                        let job = highlighted(&r.line, mono.clone(), text_color, highlight_bg);
+                        ui.add(egui::Label::new(job).truncate().selectable(false));
+                    });
+                    let resp = row.response();
+                    if resp.clicked() || resp.secondary_clicked() {
+                        clicked = Some(idx);
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("Copy line").clicked() {
+                            ui.ctx().copy_text(r.line.text.clone());
+                        }
+                        file_menu(ui, path);
+                    });
+                });
+            });
+        if let Some(c) = clicked {
+            self.selected = Some(c);
+        }
+    }
+
+    fn errors_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_errors;
+        egui::Window::new("Files that could not be read")
+            .open(&mut open)
+            .default_size([600.0, 300.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::both().show(ui, |ui| {
+                    for (path, msg) in &self.errors {
+                        if path.as_os_str().is_empty() {
+                            ui.label(msg);
+                        } else {
+                            ui.label(format!("{}: {msg}", path.display()));
+                        }
+                    }
+                });
+            });
+        self.show_errors = open;
+    }
+}
+
+fn file_menu(ui: &mut egui::Ui, path: &Path) {
+    if ui.button("Copy file path").clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+    }
+    if ui.button("Open file").clicked() {
+        system::open(path);
+    }
+    if ui.button("Show in folder").clicked() {
+        system::reveal(path);
+    }
+}
+
+fn highlighted(
+    line: &LineMatch,
+    font: egui::FontId,
+    color: Color32,
+    highlight_bg: Color32,
+) -> LayoutJob {
+    let plain = TextFormat {
+        font_id: font.clone(),
+        color,
+        ..Default::default()
+    };
+    let hit = TextFormat {
+        font_id: font,
+        color: Color32::BLACK,
+        background: highlight_bg,
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    let text = line.text.as_str();
+    let mut pos = 0;
+    for &(start, end) in &line.ranges {
+        if start < pos || end > text.len() {
+            continue;
+        }
+        job.append(&text[pos..start], 0.0, plain.clone());
+        job.append(&text[start..end], 0.0, hit.clone());
+        pos = end;
+    }
+    job.append(&text[pos..], 0.0, plain);
+    job
+}
+
+/// The path relative to whichever search root contains it.
+fn display_path(path: &Path, roots: &[PathBuf]) -> String {
+    for root in roots {
+        if let Ok(rel) = path.strip_prefix(root)
+            && !rel.as_os_str().is_empty()
+        {
+            return rel.display().to_string();
+        }
+    }
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{} {word}s", fmt_count(n as u64))
+    }
+}
+
+pub fn fmt_count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_get_separators() {
+        assert_eq!(fmt_count(0), "0");
+        assert_eq!(fmt_count(999), "999");
+        assert_eq!(fmt_count(1000), "1,000");
+        assert_eq!(fmt_count(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn paths_are_shown_relative_to_their_root() {
+        let roots = vec![PathBuf::from("/var/log")];
+        assert_eq!(
+            display_path(Path::new("/var/log/app/x.log"), &roots),
+            Path::new("app/x.log").display().to_string()
+        );
+        assert_eq!(display_path(Path::new("/tmp/y.log"), &roots), "y.log");
+    }
+
+    #[test]
+    fn highlight_splits_text_at_matches() {
+        let line = LineMatch {
+            line_number: 1,
+            text: "an error and an error".into(),
+            ranges: vec![(3, 8), (16, 21)],
+        };
+        let job = highlighted(
+            &line,
+            egui::FontId::monospace(12.0),
+            Color32::WHITE,
+            Color32::YELLOW,
+        );
+        let parts: Vec<_> = job
+            .sections
+            .iter()
+            .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert_eq!(parts, ["an ", "error", " and an ", "error", ""]);
+    }
+}

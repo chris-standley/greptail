@@ -7,9 +7,20 @@ publish = false
 
 [dependencies]
 eframe = { version = "0.38", features = ["persistence"] }
+egui_extras = "0.38"
+globset = "0.4"
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+rfd = "0.18"
+serde = { version = "1.0.229", features = ["derive"] }
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
