@@ -76,11 +76,15 @@ cargo run --release
 
 Everything happens in one window with one row of tabs: each search is a tab
 (🔍), and each file you follow is a tab. **New search** opens a search tab,
-**Open file…**, **Recent** and **Newest in folder…** open file tabs, and
+**Open file…** opens file tabs, and
 **Highlighting…** edits the colours and alerts that every tab uses. A tab
 that got new lines while you were looking at another one turns bold.
 
 ### Search tabs (grep)
+
+The form reads from the top down: where to search (folder, subfolders,
+inside .gz and .zip), which files (name patterns, then size and date, folded
+away until you need them), then what to search for and how.
 
 - Search one or more folders (separate them with `;`) or single files.
 - Plain text or regular expression; match case; whole word; list the lines
@@ -99,7 +103,7 @@ that got new lines while you were looking at another one turns bold.
   the second one is highlighted too.
 - File name patterns to include (`*.log;*.txt`) and to exclude, which also
   skips whole folders by name (`archive;*.gz`). Patterns ignore case.
-- Only search files larger or smaller than a size (`500KB`, `2MB`) or
+- **Size and date** (click to unfold): only search files larger or smaller than a size (`500KB`, `2MB`) or
   modified within a time (`30m`, `12h`, `7d`).
 - The ▾ buttons list the last 20 search texts, folders and file patterns.
 - **Saved searches** keeps named searches (text, folders, file names, limits
@@ -108,7 +112,7 @@ that got new lines while you were looking at another one turns bold.
 - Searches every file, including hidden and git-ignored ones, using all CPU
   cores. Binary files are skipped. UTF-16 files with a byte-order mark are
   decoded.
-- **Inside .gz and .zip**: search compressed logs too. Patterns apply to
+- **Search inside .gz and .zip**: search compressed logs too. Patterns apply to
   the files inside: `*.log` matches `app.log.gz` and `logs.zip/app.log`.
 - **Context lines**: show up to 20 lines before and after each match; they
   are dimmed and not counted as matches.
@@ -173,10 +177,6 @@ there. **Back to match** scrolls back to the line.
 - **All files** (shown once two or more files are open) adds a tab that
   interleaves new lines from every open file as they arrive, with a File
   column. Filter, Find, highlighting and double-click work there too.
-- **Recent** lists the last 20 files you followed.
-- **Newest in folder…** follows the most recently changed file in a folder
-  whose name matches a pattern (e.g. `app-*.log`), and moves to a newer one
-  when it appears: for logs that start a new file each day or on rotation.
 - **Line** (Ctrl+G) jumps to a line number.
 - **Find** jumps to the next/previous matching line (Enter or F3, with Shift
   to go back) and highlights the matches. Finding turns Follow off so the

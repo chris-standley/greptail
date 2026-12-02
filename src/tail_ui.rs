@@ -19,8 +19,6 @@ use crate::tail::{self, Update};
 use crate::tail_buffer::{Filter, LineBuffer};
 use crate::{sound, system};
 
-const RECENT_LEN: usize = 20;
-
 /// Lines kept per file; older ones are dropped as new ones arrive.
 pub const MAX_LINES: usize = 1_000_000;
 
@@ -40,10 +38,11 @@ enum Source {
     },
 }
 
-/// Re-check a "newest in folder" tab this often.
+/// Re-check a numbered log's folder this often.
 const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A tab that follows the newest file in a folder matching a pattern.
+/// A numbered log (`app.log.3`) moves on to a sibling with a higher number
+/// once that is the newest file, so opening an old archive doesn't jump away.
 struct Watch {
     dir: PathBuf,
     pattern: String,
@@ -53,9 +52,6 @@ struct Watch {
     last_scan: std::time::Instant,
     /// Files switched to since opening.
     switches: u32,
-    /// Opened as a numbered log (`app.log.3`): only move on to a newer file
-    /// with a higher number, so opening an old archive doesn't jump away.
-    auto: bool,
 }
 
 struct Tab {
@@ -89,31 +85,6 @@ impl Tab {
         Self::new(path, source)
     }
 
-    /// A tab that follows the newest file in `dir` matching `pattern`.
-    fn open_newest(
-        dir: PathBuf,
-        pattern: String,
-        encoding: &str,
-        ctx: &egui::Context,
-    ) -> Result<Self, String> {
-        let matcher = crate::newest::matcher(&pattern)?;
-        let path = crate::newest::newest(&dir, &matcher)
-            .map_err(|e| format!("Can't read {}: {e}", dir.display()))?
-            .unwrap_or_else(|| dir.join(&pattern));
-        let mut tab = Self::open(path, encoding, ctx);
-        tab.watch = Some(Watch {
-            dir,
-            pattern,
-            matcher,
-            encoding: encoding.to_owned(),
-            ctx: ctx.clone(),
-            last_scan: std::time::Instant::now(),
-            switches: 0,
-            auto: false,
-        });
-        Ok(tab)
-    }
-
     /// A file tab. A numbered log such as `app.log.3` also follows on to
     /// `app.log.4` when that becomes the newest file.
     fn open_file(path: PathBuf, encoding: &str, ctx: &egui::Context) -> Self {
@@ -129,19 +100,17 @@ impl Tab {
                 ctx: ctx.clone(),
                 last_scan: std::time::Instant::now(),
                 switches: 0,
-                auto: true,
             });
         }
         tab
     }
 
-    /// A tab opened as a file, rather than "newest in folder".
     fn is_file_tab(&self) -> bool {
-        !self.is_merged() && self.watch.as_ref().is_none_or(|w| w.auto)
+        !self.is_merged()
     }
 
-    /// For a "newest in folder" tab, switches to a newer file if one has
-    /// appeared. The lines of the old file are cleared.
+    /// For a numbered log, switches to a higher-numbered file once it is the
+    /// newest. The lines of the old file are cleared.
     fn check_newest(&mut self) {
         let Some(w) = &mut self.watch else { return };
         // Nothing else wakes the UI if the old file goes quiet.
@@ -156,12 +125,10 @@ impl Tab {
         if newest == self.path {
             return;
         }
-        if w.auto {
-            let number = crate::newest::rotation_number;
-            match (number(&newest), number(&self.path)) {
-                (Some(new), Some(old)) if new > old => {}
-                _ => return,
-            }
+        let number = crate::newest::rotation_number;
+        match (number(&newest), number(&self.path)) {
+            (Some(new), Some(old)) if new > old => {}
+            _ => return,
         }
         w.switches += 1;
         let source = file_source(&newest, &w.encoding, &w.ctx);
@@ -251,9 +218,6 @@ impl Tab {
         if self.is_merged() {
             return "All files".into();
         }
-        if let Some(w) = self.watch.as_ref().filter(|w| !w.auto) {
-            return format!("Newest {}", w.pattern);
-        }
         self.path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -315,12 +279,6 @@ pub struct TailView {
     active: usize,
     /// Encoding label for files without a byte-order mark, from Settings.
     pub encoding: String,
-    /// Recently opened files, newest first.
-    pub recent: Vec<PathBuf>,
-    /// The "Newest in folder" form.
-    newest_dir: String,
-    newest_pattern: String,
-    newest_error: Option<String>,
     goto: String,
     find: SearchOptions,
     /// `find` compiled, and the options it was compiled from.
@@ -335,38 +293,6 @@ impl TailView {
             .filter(|t| t.is_file_tab())
             .map(|t| t.path.clone())
             .collect()
-    }
-
-    /// (folder, pattern) of each "newest in folder" tab.
-    pub fn newest_watches(&self) -> Vec<(PathBuf, String)> {
-        self.tabs
-            .iter()
-            .filter_map(|t| t.watch.as_ref())
-            .filter(|w| !w.auto)
-            .map(|w| (w.dir.clone(), w.pattern.clone()))
-            .collect()
-    }
-
-    /// Opens a tab following the newest file in `dir` matching `pattern`,
-    /// or switches to it if one is open.
-    pub fn open_newest(
-        &mut self,
-        dir: PathBuf,
-        pattern: String,
-        ctx: &egui::Context,
-    ) -> Result<(), String> {
-        if let Some(i) = self.tabs.iter().position(|t| {
-            t.watch
-                .as_ref()
-                .is_some_and(|w| !w.auto && w.dir == dir && w.pattern == pattern)
-        }) {
-            self.active = i;
-            return Ok(());
-        }
-        let tab = Tab::open_newest(dir, pattern, &self.encoding, ctx)?;
-        self.tabs.push(tab);
-        self.active = self.tabs.len() - 1;
-        Ok(())
     }
 
     pub fn has_merged(&self) -> bool {
@@ -394,9 +320,6 @@ impl TailView {
             self.active = i;
             return;
         }
-        self.recent.retain(|p| *p != path);
-        self.recent.insert(0, path.clone());
-        self.recent.truncate(RECENT_LEN);
         self.tabs.push(Tab::open_file(path, &self.encoding, ctx));
         self.active = self.tabs.len() - 1;
     }
@@ -641,7 +564,7 @@ impl TailView {
         }
     }
 
-    /// Open file…, Recent and Newest in folder…, for the app's top bar.
+    /// Open file…, for the app's top bar.
     /// True if a tab was opened.
     pub fn open_buttons(&mut self, ui: &mut egui::Ui) -> bool {
         let before = (self.tabs.len(), self.active);
@@ -655,30 +578,6 @@ impl TailView {
                 self.open(p, ui.ctx());
             }
         }
-        let mut reopen = None;
-        ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
-            ui.menu_button("Recent", |ui| {
-                for p in &self.recent {
-                    let open = self.tabs.iter().any(|t| t.path == *p);
-                    let label = p.display().to_string();
-                    if ui
-                        .add(egui::Button::new(label).truncate().selected(open))
-                        .clicked()
-                    {
-                        reopen = Some(p.clone());
-                    }
-                }
-                ui.separator();
-                if ui.button("Clear list").clicked() {
-                    self.recent
-                        .retain(|p| self.tabs.iter().any(|t| t.path == *p));
-                }
-            });
-        });
-        if let Some(p) = reopen {
-            self.open(p, ui.ctx());
-        }
-        self.newest_menu(ui);
         before != (self.tabs.len(), self.active)
     }
 
@@ -723,64 +622,6 @@ impl TailView {
             self.filter_find_ui(ui);
         }
         ui.add_space(2.0);
-    }
-
-    fn newest_menu(&mut self, ui: &mut egui::Ui) {
-        if self.newest_pattern.is_empty() {
-            self.newest_pattern = "*.log".into();
-        }
-        let config = egui::containers::menu::MenuConfig::new()
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let (response, _) = egui::containers::menu::MenuButton::new("Newest in folder…")
-            .config(config)
-            .ui(ui, |ui| {
-                ui.set_min_width(420.0);
-                ui.label(
-                    "Follow the most recently changed file in a folder, and move to a \
-                     newer one when it appears (for logs that start a new file each day).",
-                );
-                egui::Grid::new("newest_grid")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Folder:");
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.newest_dir)
-                                    .desired_width(280.0)
-                                    .hint_text("Folder"),
-                            );
-                            if ui.button("Browse…").clicked()
-                                && let Some(d) = rfd::FileDialog::new().pick_folder()
-                            {
-                                self.newest_dir = d.display().to_string();
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("File names:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.newest_pattern)
-                                .desired_width(180.0)
-                                .hint_text("e.g. app-*.log"),
-                        );
-                        ui.end_row();
-                    });
-                let ready = !self.newest_dir.trim().is_empty();
-                if ui.add_enabled(ready, egui::Button::new("Follow")).clicked() {
-                    let dir = PathBuf::from(self.newest_dir.trim());
-                    let pattern = self.newest_pattern.trim().to_owned();
-                    match self.open_newest(dir, pattern, ui.ctx()) {
-                        Ok(()) => {
-                            self.newest_error = None;
-                            ui.close();
-                        }
-                        Err(e) => self.newest_error = Some(e),
-                    }
-                }
-                if let Some(e) = &self.newest_error {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
-                }
-            });
-        response.on_hover_text("Follow the newest file in a folder that matches a pattern");
     }
 
     /// The tab buttons, for the app's tab row. `shown` is false while
@@ -862,7 +703,7 @@ impl TailView {
                     "New lines from {} files, oldest at the top",
                     self.tabs.len() - 1
                 ));
-            } else if let Some(w) = tab.watch.as_ref().filter(|w| w.auto) {
+            } else if let Some(w) = &tab.watch {
                 ui.label(tab.path.display().to_string());
                 ui.separator();
                 ui.weak(match w.switches {
@@ -875,28 +716,6 @@ impl TailView {
                     w.pattern,
                     w.dir.display()
                 ));
-            } else if let Some(w) = &tab.watch {
-                ui.label(format!(
-                    "Newest {} in {}: {}",
-                    w.pattern,
-                    w.dir.display(),
-                    tab.path
-                        .file_name()
-                        .map(|n| n.to_string_lossy())
-                        .unwrap_or_default()
-                ))
-                .on_hover_text(tab.path.display().to_string());
-                if w.switches > 0 {
-                    ui.separator();
-                    ui.weak(format!(
-                        "switched to a newer file {}",
-                        if w.switches == 1 {
-                            "once".to_owned()
-                        } else {
-                            format!("{} times", w.switches)
-                        }
-                    ));
-                }
             } else {
                 ui.label(tab.path.display().to_string());
             }
