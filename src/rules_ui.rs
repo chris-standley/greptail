@@ -2,13 +2,18 @@
 
 use eframe::egui::{self, RichText};
 
-use crate::highlight::{Compiled, Rule};
+use crate::highlight::{self, Compiled, Rule};
+
+/// File extension for exported highlighting rules.
+const RULES_EXT: &str = "greptail-rules";
 
 /// Highlighting rules plus their compiled form and editor state.
 pub struct Highlighting {
     pub rules: Vec<Rule>,
     pub compiled: Compiled,
     pub editor_open: bool,
+    /// Result of the last import or export.
+    status: Option<Result<String, String>>,
 }
 
 impl Highlighting {
@@ -19,6 +24,7 @@ impl Highlighting {
             rules,
             compiled,
             editor_open: false,
+            status: None,
         }
     }
 
@@ -30,6 +36,43 @@ impl Highlighting {
             .show(ctx, |ui| self.editor_ui(ui));
         self.editor_open = open;
         self.compiled.update(&self.rules);
+    }
+
+    fn import(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Greptail rules", &[RULES_EXT])
+            .pick_file()
+        else {
+            return;
+        };
+        self.status = Some(
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("Could not read {}: {e}", path.display()))
+                .and_then(|text| highlight::rules_from_str(&text))
+                .map(|new| {
+                    let total = new.len();
+                    let added = highlight::merge_rules(&mut self.rules, new);
+                    format!(
+                        "Added {added} of {total} rules ({} already here)",
+                        total - added
+                    )
+                }),
+        );
+    }
+
+    fn export(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("highlighting.{RULES_EXT}"))
+            .add_filter("Greptail rules", &[RULES_EXT])
+            .save_file()
+        else {
+            return;
+        };
+        self.status = Some(
+            std::fs::write(&path, highlight::rules_to_string(&self.rules))
+                .map(|()| format!("Saved {} rules to {}", self.rules.len(), path.display()))
+                .map_err(|e| format!("Could not save {}: {e}", path.display())),
+        );
     }
 
     fn editor_ui(&mut self, ui: &mut egui::Ui) {
@@ -126,7 +169,31 @@ impl Highlighting {
             if ui.button("Restore defaults").clicked() {
                 self.rules = Rule::defaults();
             }
+            ui.separator();
+            if ui
+                .button("Import…")
+                .on_hover_text("Add the rules from a file someone exported")
+                .clicked()
+            {
+                self.import();
+            }
+            if ui
+                .button("Export…")
+                .on_hover_text("Save these rules to a file to share or back up")
+                .clicked()
+            {
+                self.export();
+            }
         });
+        match &self.status {
+            Some(Ok(msg)) => {
+                ui.weak(msg);
+            }
+            Some(Err(msg)) => {
+                ui.colored_label(ui.visuals().error_fg_color, msg);
+            }
+            None => {}
+        }
         match action {
             Some(Action::Swap(a, b)) => self.rules.swap(a, b),
             Some(Action::Delete(i)) => {

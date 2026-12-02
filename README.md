@@ -79,6 +79,8 @@ cargo run --release
   Finder/Explorer.
 - **Highlighting rules** (the *Highlighting…* button) colour whole lines that
   match a text or regex. The first matching rule wins.
+  **Export…** saves them to a `.greptail-rules` file to share with the team;
+  **Import…** adds the rules from such a file, skipping ones you already have.
 - Sort the file list by name, most matches, or newest first (the menu above
   the list).
 - **List files without a match** lists the text files that don't contain the
