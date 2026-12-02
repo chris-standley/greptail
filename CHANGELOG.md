@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settings window with an editor command (e.g. `code -g {file}:{line}`).
+  Double-click a line, or right-click > Open in editor at line N, to open
+  the file at that line in Grep and Tail.
 - Grep and Tail: the selected line is shown in full, wrapped, in a
   resizable pane under the list, where it can be read and partly copied.
 - Portable mode: put an empty `greptail.ron` next to the app and settings

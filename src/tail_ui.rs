@@ -13,9 +13,9 @@ use grep_regex::RegexMatcher;
 use crate::grep_ui::{MATCH_BG, file_menu, fmt_count, highlight_job, line_detail};
 use crate::rules_ui::Highlighting;
 use crate::search::{self, SearchOptions};
-use crate::sound;
 use crate::tail::{self, Update};
 use crate::tail_buffer::{Filter, LineBuffer};
+use crate::{sound, system};
 
 /// Lines kept per file; older ones are dropped as new ones arrive.
 pub const MAX_LINES: usize = 1_000_000;
@@ -378,7 +378,7 @@ impl TailView {
                             if ui.button("Close").clicked() {
                                 close = Some(i);
                             }
-                            file_menu(ui, &tab.path);
+                            file_menu(ui, &tab.path, None);
                         });
                         if ui
                             .add(egui::Button::new("×").small().frame(false))
@@ -518,10 +518,14 @@ impl TailView {
                     if resp.clicked() || resp.secondary_clicked() {
                         clicked = Some(*number);
                     }
+                    if resp.double_clicked() {
+                        system::open_at_line(&resp.ctx, &tab.path, *number);
+                    }
                     resp.context_menu(|ui| {
                         if ui.button("Copy line").clicked() {
                             ui.ctx().copy_text(text.clone());
                         }
+                        file_menu(ui, &tab.path, Some(*number));
                     });
                 });
             });
