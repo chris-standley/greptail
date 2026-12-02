@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use grep_matcher::Matcher;
@@ -38,6 +38,99 @@ pub struct SearchOptions {
     /// Report the lines that do not match.
     pub invert: bool,
     pub subfolders: bool,
+    /// Only files larger than this, such as `500KB` or `2MB`. Empty means no limit.
+    pub larger_than: String,
+    /// Only files smaller than this.
+    pub smaller_than: String,
+    /// Only files modified within this long, such as `30m`, `12h` or `7d`.
+    pub modified_within: String,
+}
+
+/// Limits on file size and age, parsed from `SearchOptions`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileLimits {
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    pub max_age: Option<Duration>,
+}
+
+impl FileLimits {
+    pub fn from_options(opts: &SearchOptions) -> Result<Self, String> {
+        Ok(Self {
+            min_size: parse_size(&opts.larger_than).map_err(|e| format!("Larger than: {e}"))?,
+            max_size: parse_size(&opts.smaller_than).map_err(|e| format!("Smaller than: {e}"))?,
+            max_age: parse_age(&opts.modified_within)
+                .map_err(|e| format!("Modified within: {e}"))?,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn allows(&self, meta: &std::fs::Metadata, now: SystemTime) -> bool {
+        let len = meta.len();
+        if self.min_size.is_some_and(|m| len <= m) || self.max_size.is_some_and(|m| len >= m) {
+            return false;
+        }
+        if let Some(age) = self.max_age {
+            let Ok(modified) = meta.modified() else {
+                return false;
+            };
+            // Files dated in the future count as new.
+            if now.duration_since(modified).is_ok_and(|d| d > age) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Parses sizes like `500`, `500KB`, `2 MB` or `1.5GB`. A bare number is KB.
+pub fn parse_size(s: &str) -> Result<Option<u64>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let num: f64 = num
+        .parse()
+        .map_err(|_| format!("'{s}' is not a size like 500KB or 2MB"))?;
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "k" | "kb" => 1024,
+        "b" | "bytes" => 1,
+        "m" | "mb" => 1024 * 1024,
+        "g" | "gb" => 1024 * 1024 * 1024,
+        _ => return Err(format!("'{s}' is not a size like 500KB or 2MB")),
+    };
+    Ok(Some((num * mult as f64) as u64))
+}
+
+/// Parses ages like `30m`, `12h`, `7d` or `2w`. A bare number is days.
+pub fn parse_age(s: &str) -> Result<Option<Duration>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let num: f64 = num
+        .parse()
+        .map_err(|_| format!("'{s}' is not a time like 30m, 12h or 7d"))?;
+    let secs: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "s" | "sec" | "secs" | "seconds" => 1.0,
+        "m" | "min" | "mins" | "minutes" => 60.0,
+        "h" | "hr" | "hrs" | "hours" => 3600.0,
+        "" | "d" | "day" | "days" => 86400.0,
+        "w" | "wk" | "weeks" => 7.0 * 86400.0,
+        _ => return Err(format!("'{s}' is not a time like 30m, 12h or 7d")),
+    };
+    Ok(Some(Duration::from_secs_f64(num * secs)))
 }
 
 /// A line that matched, with the byte ranges of the matches inside it.
@@ -121,6 +214,7 @@ pub fn validate(opts: &SearchOptions) -> Result<(), String> {
     }
     build_globs(&opts.include)?;
     build_globs(&opts.exclude)?;
+    FileLimits::from_options(opts)?;
     build_matcher(opts)?;
     Ok(())
 }
@@ -140,13 +234,14 @@ pub fn run(
         notify();
     };
 
-    let (matcher, include, exclude) = match (
+    let (matcher, include, exclude, limits) = match (
         build_matcher(&opts),
         build_globs(&opts.include),
         build_globs(&opts.exclude),
+        FileLimits::from_options(&opts),
     ) {
-        (Ok(m), Ok(i), Ok(e)) => (m, i, e),
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+        (Ok(m), Ok(i), Ok(e), Ok(l)) => (m, i, e, l),
+        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
             let _ = tx.send(SearchEvent::Error {
                 path: PathBuf::new(),
                 message: e,
@@ -178,6 +273,8 @@ pub fn run(
         });
     }
 
+    let limits = (!limits.is_empty()).then_some(limits);
+    let now = SystemTime::now();
     let lines_held = Arc::new(AtomicU64::new(0));
     let hit_limit = Arc::new(AtomicBool::new(false));
 
@@ -187,6 +284,7 @@ pub fn run(
         let matcher = matcher.clone();
         let include = include.clone();
         let exclude = exclude.clone();
+        let limits = limits.clone();
         let progress = progress.clone();
         let lines_held = lines_held.clone();
         let hit_limit = hit_limit.clone();
@@ -217,6 +315,11 @@ pub fn run(
             let name = entry.file_name();
             if include.as_ref().is_some_and(|g| !g.is_match(name))
                 || exclude.as_ref().is_some_and(|g| g.is_match(name))
+            {
+                return WalkState::Continue;
+            }
+            if let Some(limits) = &limits
+                && !entry.metadata().is_ok_and(|m| limits.allows(&m, now))
             {
                 return WalkState::Continue;
             }
@@ -474,6 +577,52 @@ mod tests {
         o.folders = dir.path().join("a.log").display().to_string();
         let (files, _, _) = search(o);
         assert_eq!(names(&files), ["a.log"]);
+    }
+
+    #[test]
+    fn sizes_and_ages_parse() {
+        assert_eq!(parse_size(""), Ok(None));
+        assert_eq!(parse_size("500"), Ok(Some(500 * 1024)));
+        assert_eq!(parse_size("2 MB"), Ok(Some(2 * 1024 * 1024)));
+        assert_eq!(parse_size("1.5gb"), Ok(Some(1536 * 1024 * 1024)));
+        assert_eq!(parse_size("10b"), Ok(Some(10)));
+        assert!(parse_size("lots").is_err());
+        assert!(parse_size("5 parsecs").is_err());
+        assert_eq!(parse_age("30m"), Ok(Some(Duration::from_secs(1800))));
+        assert_eq!(parse_age("12h"), Ok(Some(Duration::from_secs(43200))));
+        assert_eq!(parse_age("2"), Ok(Some(Duration::from_secs(172800))));
+        assert_eq!(parse_age("1w"), Ok(Some(Duration::from_secs(604800))));
+        assert!(parse_age("soon").is_err());
+    }
+
+    #[test]
+    fn size_and_age_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("small.log"), "hit\n").unwrap();
+        fs::write(root.join("big.log"), format!("hit\n{}", "x".repeat(4000))).unwrap();
+        fs::write(root.join("old.log"), "hit\n").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3 * 86400);
+        fs::File::options()
+            .write(true)
+            .open(root.join("old.log"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let mut o = opts(&dir, "hit");
+        o.larger_than = "1KB".into();
+        assert_eq!(names(&search(o.clone()).0), ["big.log"]);
+
+        o.larger_than.clear();
+        o.smaller_than = "1KB".into();
+        assert_eq!(names(&search(o.clone()).0), ["old.log", "small.log"]);
+
+        o.modified_within = "1d".into();
+        assert_eq!(names(&search(o.clone()).0), ["small.log"]);
+
+        o.modified_within = "abc".into();
+        assert!(validate(&o).is_err());
     }
 
     #[test]

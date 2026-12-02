@@ -40,6 +40,9 @@ cargo run --release
   that do *not* match.
 - File name patterns to include (`*.log;*.txt`) and to exclude, which also
   skips whole folders by name (`archive;*.gz`). Patterns ignore case.
+- Only search files larger or smaller than a size (`500KB`, `2MB`) or
+  modified within a time (`30m`, `12h`, `7d`).
+- The ▾ buttons list the last 20 search texts, folders and file patterns.
 - Searches every file, including hidden and git-ignored ones, using all CPU
   cores. Binary files are skipped. UTF-16 files with a byte-order mark are
   decoded.

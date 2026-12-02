@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Grep: only search files larger or smaller than a size, or modified within
+  a time (e.g. 12h, 7d).
+- Grep: the last 20 search texts, folders and file name patterns are kept in
+  ▾ menus beside their fields.
 - Tail: Filter shows only the lines that contain a text or regex (or only
   those that don't), per file, and keeps applying to new lines.
 - Tail: Find jumps to the next or previous line containing a text or regex

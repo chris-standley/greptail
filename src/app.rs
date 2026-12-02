@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::grep_ui::GrepView;
+use crate::grep_ui::{GrepView, History};
 use crate::highlight::Rule;
 use crate::rules_ui::Highlighting;
 use crate::search::SearchOptions;
 use crate::tail_ui::TailView;
 
 const GREP_OPTIONS_KEY: &str = "grep_options";
+const GREP_HISTORY_KEY: &str = "grep_history";
 const RULES_KEY: &str = "highlight_rules";
 const TAIL_FILES_KEY: &str = "tail_files";
 const MODE_KEY: &str = "mode";
@@ -38,6 +39,9 @@ impl GreptailApp {
         let rules = storage
             .and_then(|s| eframe::get_value::<Vec<Rule>>(s, RULES_KEY))
             .unwrap_or_else(Rule::defaults);
+        let history = storage
+            .and_then(|s| eframe::get_value::<History>(s, GREP_HISTORY_KEY))
+            .unwrap_or_default();
         let mode = storage
             .and_then(|s| eframe::get_value(s, MODE_KEY))
             .unwrap_or(Mode::Grep);
@@ -50,7 +54,7 @@ impl GreptailApp {
         }
         Self {
             mode,
-            grep: GrepView::new(opts),
+            grep: GrepView::new(opts, history),
             tail,
             highlighting: Highlighting::new(rules),
         }
@@ -95,6 +99,7 @@ impl eframe::App for GreptailApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, GREP_OPTIONS_KEY, &self.grep.opts);
+        eframe::set_value(storage, GREP_HISTORY_KEY, &self.grep.history);
         eframe::set_value(storage, RULES_KEY, &self.highlighting.rules);
         eframe::set_value(storage, TAIL_FILES_KEY, &self.tail.open_paths());
         eframe::set_value(storage, MODE_KEY, &self.mode);
