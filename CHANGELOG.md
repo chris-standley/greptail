@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings: choose the alert sound (Windows system sounds, or macOS's
+  built-in sounds) and play it with Test.
 - Grep: List files without a match shows the text files that don't contain
   the text, instead of matching lines.
 - Tail: Newest in folder… follows the newest file matching a pattern in a
