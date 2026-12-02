@@ -501,11 +501,12 @@ impl GrepView {
             .map(PathBuf::from)
             .collect();
         let all_label = format!("All files ({})", fmt_count(self.matches as u64));
-        if ui
-            .selectable_label(self.file_filter.is_none(), all_label)
-            .clicked()
-        {
+        let r = ui.selectable_label(self.file_filter.is_none(), all_label);
+        if r.clicked() {
             self.file_filter = None;
+        }
+        if !self.files.is_empty() {
+            r.context_menu(|ui| self.file_list_menu(ui));
         }
         let row_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(
@@ -550,6 +551,8 @@ impl GrepView {
                         ui.ctx()
                             .copy_text(String::from_utf8_lossy(&out).into_owned());
                     }
+                    ui.separator();
+                    self.file_list_menu(ui);
                     if let Some(format) = chosen {
                         self.export_to_file(format);
                     }
@@ -575,6 +578,37 @@ impl GrepView {
             }
         });
         ui.add_space(2.0);
+    }
+
+    /// The paths of the files with matches, one per line.
+    fn file_list(&self) -> String {
+        let mut out = String::new();
+        for f in &self.files {
+            out.push_str(&f.shown.display().to_string());
+            out.push('\n');
+        }
+        out
+    }
+
+    fn file_list_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Copy list of files").clicked() {
+            ui.ctx().copy_text(self.file_list());
+        }
+        if ui.button("Save list of files…").clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name("files.txt")
+                .add_filter("Text", &["txt"])
+                .save_file()
+        {
+            self.export_status = Some(match std::fs::write(&path, self.file_list()) {
+                Ok(()) => Ok(format!(
+                    "Saved {} to {}",
+                    plural(self.files.len(), "file name"),
+                    path.display()
+                )),
+                Err(e) => Err(format!("Could not save {}: {e}", path.display())),
+            });
+        }
     }
 
     fn export_rows(&self) -> impl Iterator<Item = (&Path, u64, &str, bool)> {
