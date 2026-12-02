@@ -46,6 +46,8 @@ cargo run --release
 - Searches every file, including hidden and git-ignored ones, using all CPU
   cores. Binary files are skipped. UTF-16 files with a byte-order mark are
   decoded.
+- **Context lines**: show up to 20 lines before and after each match; they
+  are dimmed and not counted as matches.
 - Matches are highlighted. The file list shows each file's match count; click
   a file to show only its lines.
 - Right-click a line to copy it or its path, open the file, or show it in
@@ -53,7 +55,8 @@ cargo run --release
 - **Highlighting rules** (the *Highlighting…* button) colour whole lines that
   match a text or regex. The first matching rule wins.
 - **Export** the shown results (all files, or the file selected in the list)
-  as `file:line:text`, CSV, or just the lines, or copy them to the clipboard.
+  as `file:line:text` (context lines as `file-line-text`), CSV with a
+  match/context Type column, or just the lines, or copy them to the clipboard.
   Lines longer than 4 KB are cut.
 - At most 1,000,000 matching lines are kept per search.
 
