@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Tail: follow several files at once in tabs, opened with Open file… or by
+  dropping files on the window. New lines appear within a quarter second and
+  the view follows the end. Handles truncated and replaced (rotated) files,
+  UTF-16 files, and files that don't exist yet. Large files load only their
+  last 64 MB, with correct line numbers. Open files are reopened next time.
+- Tail: highlighting rules colour lines, and rules marked Alert beep when a
+  new line matches (at most once a second). Tabs with unseen lines turn bold;
+  tabs with an alert turn red. Alerts can be muted per file.
+- Grep and Tail switch with the buttons at the top left.
 - Highlighting rules: colour whole lines that match a text or regex, with
   text and background colours, ordering, enable/disable, and defaults for
   ERROR and WARN. Rules are remembered between runs.

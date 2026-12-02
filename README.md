@@ -54,4 +54,21 @@ cargo run --release
   Lines longer than 4 KB are cut.
 - At most 1,000,000 matching lines are kept per search.
 
+### Tail
+
+- Follow several files at once, one tab each. Open them with **Open file…**
+  or drop them onto the window; they reopen the next time Greptail starts.
+- New lines show up within a quarter of a second, and the view stays at the
+  end while **Follow** is on (scroll up to read back; scroll to the end to
+  resume).
+- Truncated or replaced (rotated) files are reloaded from the start. Files
+  that don't exist yet are picked up when they appear. UTF-16 is decoded.
+- Big files: only the last 64 MB is loaded at first, and at most 1,000,000
+  lines are kept per file; line numbers stay correct.
+- The same highlighting rules as Grep. Tick **Alert** on a rule to beep when
+  a new line matches. A tab with an alert you haven't seen turns red; a tab
+  with new lines turns bold. **Mute alerts** silences one file.
+
+Settings are saved in the user's application data folder.
+
 More features are listed in `CHANGELOG.md` as they are finished.

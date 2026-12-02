@@ -612,7 +612,7 @@ fn paint_style(ui: &egui::Ui, style: Option<Style>) {
     }
 }
 
-fn file_menu(ui: &mut egui::Ui, path: &Path) {
+pub fn file_menu(ui: &mut egui::Ui, path: &Path) {
     if ui.button("Copy file path").clicked() {
         ui.ctx().copy_text(path.display().to_string());
     }

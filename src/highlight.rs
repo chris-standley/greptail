@@ -16,6 +16,8 @@ pub struct Rule {
     pub match_case: bool,
     pub text: Color32,
     pub background: Color32,
+    /// Beep when a new line in a followed file matches.
+    pub alert: bool,
 }
 
 impl Default for Rule {
@@ -27,6 +29,7 @@ impl Default for Rule {
             match_case: false,
             text: Color32::WHITE,
             background: Color32::from_rgb(160, 30, 30),
+            alert: false,
         }
     }
 }
@@ -68,7 +71,7 @@ pub struct Style {
 #[derive(Default)]
 pub struct Compiled {
     source: Vec<Rule>,
-    matchers: Vec<(RegexMatcher, Style)>,
+    matchers: Vec<(RegexMatcher, Style, bool)>,
     /// Problems with individual rules, by rule index.
     pub errors: Vec<(usize, String)>,
 }
@@ -93,6 +96,7 @@ impl Compiled {
                         text: rule.text,
                         background: rule.background,
                     },
+                    rule.alert,
                 )),
                 Err(e) => self.errors.push((i, e)),
             }
@@ -103,8 +107,15 @@ impl Compiled {
     pub fn style_for(&self, line: &str) -> Option<Style> {
         self.matchers
             .iter()
-            .find(|(m, _)| m.is_match(line.as_bytes()).unwrap_or(false))
-            .map(|(_, s)| *s)
+            .find(|(m, _, _)| m.is_match(line.as_bytes()).unwrap_or(false))
+            .map(|(_, s, _)| *s)
+    }
+
+    /// Whether any rule that asks for an alert matches `line`.
+    pub fn alerts_on(&self, line: &str) -> bool {
+        self.matchers
+            .iter()
+            .any(|(m, _, alert)| *alert && m.is_match(line.as_bytes()).unwrap_or(false))
     }
 }
 
@@ -140,6 +151,24 @@ mod tests {
         rules[0].enabled = false;
         c.update(&rules);
         assert_eq!(c.style_for("error"), None);
+    }
+
+    #[test]
+    fn alerts_come_from_any_matching_alert_rule() {
+        let mut rules = vec![
+            Rule::new("error", Color32::WHITE, Color32::RED),
+            Rule::new("disk", Color32::WHITE, Color32::BLUE),
+        ];
+        rules[1].alert = true;
+        let mut c = Compiled::default();
+        c.update(&rules);
+        assert!(!c.alerts_on("error in network"));
+        // The first rule decides the colour, but the second still alerts.
+        assert!(c.alerts_on("error: disk full"));
+        assert_eq!(
+            c.style_for("error: disk full").unwrap().background,
+            Color32::RED
+        );
     }
 
     #[test]
