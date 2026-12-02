@@ -415,6 +415,10 @@ impl GrepView {
                         "e.g. 12h",
                         "Skip files not modified within this long. Units: m, h, d, w (days if none).",
                     );
+                    ui.separator();
+                    ui.label("Context lines:");
+                    ui.add(egui::DragValue::new(&mut self.opts.context_lines).range(0..=20))
+                        .on_hover_text("Also show this many lines before and after each match");
                 });
                 ui.end_row();
 
@@ -431,10 +435,6 @@ impl GrepView {
                             "Also search compressed files. File name patterns apply to the \
                              files inside them (app.log.gz counts as app.log).",
                         );
-                    ui.separator();
-                    ui.label("Context lines:");
-                    ui.add(egui::DragValue::new(&mut self.opts.context_lines).range(0..=20))
-                        .on_hover_text("Also show this many lines before and after each match");
                 });
                 ui.end_row();
             });
