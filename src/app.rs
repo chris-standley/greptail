@@ -13,6 +13,7 @@ const GREP_HISTORY_KEY: &str = "grep_history";
 const RULES_KEY: &str = "highlight_rules";
 const TAIL_FILES_KEY: &str = "tail_files";
 const TAIL_RECENT_KEY: &str = "tail_recent";
+const TAIL_MERGED_KEY: &str = "tail_merged";
 const MODE_KEY: &str = "mode";
 const EDITOR_KEY: &str = "editor_command";
 const ENCODING_KEY: &str = "encoding";
@@ -77,6 +78,12 @@ impl GreptailApp {
             .unwrap_or_default();
         for path in tail_files {
             tail.open(path, &cc.egui_ctx);
+        }
+        if storage
+            .and_then(|s| eframe::get_value::<bool>(s, TAIL_MERGED_KEY))
+            .unwrap_or(false)
+        {
+            tail.open_merged();
         }
         let editor: String = storage
             .and_then(|s| eframe::get_value(s, EDITOR_KEY))
@@ -158,6 +165,7 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, RULES_KEY, &self.highlighting.rules);
         eframe::set_value(storage, TAIL_FILES_KEY, &self.tail.open_paths());
         eframe::set_value(storage, TAIL_RECENT_KEY, &self.tail.recent);
+        eframe::set_value(storage, TAIL_MERGED_KEY, &self.tail.has_merged());
         eframe::set_value(storage, MODE_KEY, &self.mode);
         eframe::set_value(storage, EDITOR_KEY, &self.editor);
         eframe::set_value(storage, ENCODING_KEY, &self.encoding);
