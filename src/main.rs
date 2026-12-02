@@ -6,6 +6,7 @@ mod encoding;
 mod export;
 mod grep_ui;
 mod highlight;
+mod newest;
 mod portable;
 mod rules_ui;
 mod search;
