@@ -171,14 +171,10 @@ Bug reports and pull requests are welcome. Please run `cargo test` and
 
 ## License
 
-Greptail is licensed under either of
+Greptail is source-available under the MIT license with the
+[Commons Clause](https://commonsclause.com/) condition (see [LICENSE](LICENSE)).
+You can use it for free, including at work, and read, change and share the
+code. You may not sell it, or sell a product or service whose value comes
+mainly from it.
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally
-submitted for inclusion in Greptail by you, as defined in the Apache-2.0
-license, shall be dual licensed as above, without any additional terms or
-conditions.
+Contributions are accepted under the same license.
