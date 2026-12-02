@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Grep: "Within results" narrows the table to lines that contain a text or
+  regex, or that don't, without searching again. Export, arrow keys and the
+  status bar ("N lines shown") follow it.
 - Tail: an "All files" tab shows new lines from every open file in the order
   they arrive, with the file name beside each line. It is remembered
   between runs.

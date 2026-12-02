@@ -76,7 +76,10 @@ cargo run --release
   Finder/Explorer.
 - **Highlighting rules** (the *Highlighting…* button) colour whole lines that
   match a text or regex. The first matching rule wins.
-- **Export** the shown results (all files, or the file selected in the list)
+- **Within results** narrows the table to the lines that contain a text or
+  regex (or don't) without searching again.
+- **Export** the shown results (all files or the file selected in the list,
+  narrowed by Within results)
   as `file:line:text` (context lines as `file-line-text`), CSV with a
   match/context Type column, or just the lines, or copy them to the clipboard.
   Lines longer than 4 KB are cut.
