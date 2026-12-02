@@ -79,6 +79,8 @@ cargo run --release
   Finder/Explorer.
 - **Highlighting rules** (the *Highlighting…* button) colour whole lines that
   match a text or regex. The first matching rule wins.
+- Sort the file list by name, most matches, or newest first (the menu above
+  the list).
 - **Within results** narrows the table to the lines that contain a text or
   regex (or don't) without searching again.
 - **Export** the shown results (all files or the file selected in the list,

@@ -11,6 +11,7 @@ use crate::tail_ui::TailView;
 const GREP_OPTIONS_KEY: &str = "grep_options";
 const GREP_HISTORY_KEY: &str = "grep_history";
 const GREP_SAVED_KEY: &str = "grep_saved";
+const GREP_FILE_SORT_KEY: &str = "grep_file_sort";
 const RULES_KEY: &str = "highlight_rules";
 const TAIL_FILES_KEY: &str = "tail_files";
 const TAIL_RECENT_KEY: &str = "tail_recent";
@@ -110,6 +111,9 @@ impl GreptailApp {
             grep: {
                 let mut grep = GrepView::new(opts, history);
                 grep.encoding.clone_from(&encoding);
+                grep.file_sort = storage
+                    .and_then(|s| eframe::get_value(s, GREP_FILE_SORT_KEY))
+                    .unwrap_or_default();
                 grep.saved = storage
                     .and_then(|s| eframe::get_value(s, GREP_SAVED_KEY))
                     .unwrap_or_default();
@@ -175,6 +179,7 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, GREP_OPTIONS_KEY, &self.grep.opts);
         eframe::set_value(storage, GREP_HISTORY_KEY, &self.grep.history);
         eframe::set_value(storage, GREP_SAVED_KEY, &self.grep.saved);
+        eframe::set_value(storage, GREP_FILE_SORT_KEY, &self.grep.file_sort);
         eframe::set_value(storage, RULES_KEY, &self.highlighting.rules);
         eframe::set_value(storage, TAIL_FILES_KEY, &self.tail.open_paths());
         eframe::set_value(storage, TAIL_RECENT_KEY, &self.tail.recent);

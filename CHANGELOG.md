@@ -4,6 +4,7 @@
 
 - Tail: Newest in folder… follows the newest file matching a pattern in a
   folder and moves to a newer one when it appears (checked every 2 s).
+- Grep: sort the file list by name, most matches, or newest first.
   Remembered between runs.
 - Grep: Saved searches menu to save the whole form under a name and fill it
   back in later. Remembered between runs.
