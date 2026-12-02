@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Start Greptail with files (open in Tail) or a folder (the Grep folder):
+  from a command line, Windows' Open with, or dropping files on the exe.
+  Dropping a folder on the window sets the Grep folder.
+- Grep: the pane under the results is now a file viewer, showing the lines
+  around the selected match and the rest of the file to scroll through.
+- Grep: Only lines also containing / and not containing, to combine texts.
+- Grep and Tail: Wrap long lines. Remembered between runs.
 - Tail: a numbered log such as `app.log.3` moves on to `app.log.4` (or any
   higher number) when that becomes the newest file. Logs renamed to `.0` and
   started again were already followed; this is now tested.

@@ -15,8 +15,11 @@ mod system;
 mod tail;
 mod tail_buffer;
 mod tail_ui;
+mod viewer;
+mod wrap;
 
 fn main() -> eframe::Result<()> {
+    let paths = app::paths_from_args(std::env::args_os().skip(1));
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Greptail")
@@ -28,6 +31,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Greptail",
         options,
-        Box::new(|cc| Ok(Box::new(app::GreptailApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(app::GreptailApp::new(cc, paths)))),
     )
 }

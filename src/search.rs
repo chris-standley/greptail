@@ -31,6 +31,10 @@ pub struct SearchOptions {
     /// File or folder name patterns to skip, such as `*.gz;node_modules`.
     pub exclude: String,
     pub pattern: String,
+    /// Matching lines must also contain this. Empty means no condition.
+    pub also: String,
+    /// Matching lines must not contain this. Empty means no condition.
+    pub not: String,
     pub regex: bool,
     pub match_case: bool,
     pub whole_word: bool,
@@ -332,6 +336,100 @@ pub fn build_matcher(opts: &SearchOptions) -> Result<RegexMatcher, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A matcher for one extra term, with the same settings as the main one.
+fn build_term(opts: &SearchOptions, term: &str) -> Result<Option<RegexMatcher>, String> {
+    if term.is_empty() {
+        return Ok(None);
+    }
+    build_matcher(&SearchOptions {
+        pattern: term.to_owned(),
+        ..opts.clone()
+    })
+    .map(Some)
+}
+
+/// The matcher a search runs: the main text, on lines that also contain
+/// `also` and don't contain `not`.
+pub fn build_line_matcher(opts: &SearchOptions) -> Result<LineMatcher, String> {
+    Ok(LineMatcher {
+        main: build_matcher(opts)?,
+        also: build_term(opts, &opts.also).map_err(|e| format!("Also contains: {e}"))?,
+        not: build_term(opts, &opts.not).map_err(|e| format!("But not: {e}"))?,
+    })
+}
+
+/// Highlights the main text and the `also` text.
+pub fn build_highlighter(opts: &SearchOptions) -> Result<RegexMatcher, String> {
+    if opts.also.is_empty() {
+        return build_matcher(opts);
+    }
+    RegexMatcherBuilder::new()
+        .fixed_strings(!opts.regex)
+        .case_insensitive(!opts.match_case)
+        .word(opts.whole_word)
+        .build_many(&[&opts.pattern, &opts.also])
+        .map_err(|e| e.to_string())
+}
+
+/// Matches of `main` on lines that also match `also` and don't match `not`.
+#[derive(Clone, Debug)]
+pub struct LineMatcher {
+    main: RegexMatcher,
+    also: Option<RegexMatcher>,
+    not: Option<RegexMatcher>,
+}
+
+impl LineMatcher {
+    fn line_ok(&self, line: &[u8]) -> bool {
+        self.also
+            .as_ref()
+            .is_none_or(|m| m.is_match(line).unwrap_or(false))
+            && !self
+                .not
+                .as_ref()
+                .is_some_and(|m| m.is_match(line).unwrap_or(false))
+    }
+}
+
+impl Matcher for LineMatcher {
+    type Captures = grep_matcher::NoCaptures;
+    type Error = grep_matcher::NoError;
+
+    fn find_at(
+        &self,
+        haystack: &[u8],
+        mut at: usize,
+    ) -> Result<Option<grep_matcher::Match>, Self::Error> {
+        loop {
+            let Some(m) = self.main.find_at(haystack, at)? else {
+                return Ok(None);
+            };
+            if self.also.is_none() && self.not.is_none() {
+                return Ok(Some(m));
+            }
+            // The whole line (or lines) around the match.
+            let start = memchr::memrchr(b'\n', &haystack[..m.start()]).map_or(0, |i| i + 1);
+            let end =
+                memchr::memchr(b'\n', &haystack[m.end()..]).map_or(haystack.len(), |i| m.end() + i);
+            if self.line_ok(&haystack[start..end]) {
+                return Ok(Some(m));
+            }
+            if end >= haystack.len() {
+                return Ok(None);
+            }
+            at = end + 1;
+        }
+    }
+
+    fn new_captures(&self) -> Result<Self::Captures, Self::Error> {
+        Ok(grep_matcher::NoCaptures::new())
+    }
+
+    fn line_terminator(&self) -> Option<grep_matcher::LineTerminator> {
+        self.main.line_terminator()
+    }
+}
+
 /// Checks the options and returns a description of the first problem.
 pub fn validate(opts: &SearchOptions) -> Result<(), String> {
     if split_list(&opts.folders).next().is_none() {
@@ -348,7 +446,7 @@ pub fn validate(opts: &SearchOptions) -> Result<(), String> {
     build_globs(&opts.include)?;
     build_globs(&opts.exclude)?;
     FileLimits::from_options(opts)?;
-    build_matcher(opts)?;
+    build_line_matcher(opts)?;
     Ok(())
 }
 
@@ -367,8 +465,19 @@ pub fn run(
         notify();
     };
 
+    let highlighter = match build_highlighter(&opts) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = tx.send(SearchEvent::Error {
+                path: PathBuf::new(),
+                message: e,
+            });
+            finish(&tx, SearchSummary::default());
+            return;
+        }
+    };
     let (matcher, include, exclude, limits) = match (
-        build_matcher(&opts),
+        build_line_matcher(&opts),
         build_globs(&opts.include),
         build_globs(&opts.exclude),
         FileLimits::from_options(&opts),
@@ -415,6 +524,7 @@ pub fn run(
         let tx = tx.clone();
         let notify = notify.clone();
         let matcher = matcher.clone();
+        let highlighter = highlighter.clone();
         let include = include.clone();
         let exclude = exclude.clone();
         let limits = limits.clone();
@@ -482,7 +592,7 @@ pub fn run(
 
             let path = entry.path();
             let ctx = CollectCtx {
-                matcher: &matcher,
+                matcher: &highlighter,
                 invert,
                 lines_held: &lines_held,
                 hit_limit: &hit_limit,
@@ -672,6 +782,65 @@ mod tests {
             .iter()
             .map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect()
+    }
+
+    fn texts(files: &[FileResult]) -> Vec<(u64, String, bool)> {
+        files
+            .iter()
+            .flat_map(|f| &f.lines)
+            .map(|l| (l.line_number, l.text.clone(), l.context))
+            .collect()
+    }
+
+    #[test]
+    fn also_and_not_terms() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("x.log"),
+            "timeout db01
+timeout db02
+ok db01
+timeout db01 retry
+last
+",
+        )
+        .unwrap();
+        let mut o = opts(&dir, "timeout");
+        o.also = "db01".into();
+        let (files, errors, _) = search(o.clone());
+        assert!(errors.is_empty(), "{errors:?}");
+        let lines = texts(&files);
+        assert_eq!(
+            lines.iter().map(|l| l.0).collect::<Vec<_>>(),
+            [1, 4],
+            "{lines:?}"
+        );
+        // Both terms are highlighted.
+        assert_eq!(files[0].lines[0].ranges, [(0, 7), (8, 12)]);
+
+        o.not = "retry".into();
+        let (files, _, _) = search(o.clone());
+        assert_eq!(texts(&files).iter().map(|l| l.0).collect::<Vec<_>>(), [1]);
+
+        // Context lines still come from around the kept matches only.
+        o.context_lines = 1;
+        let (files, _, _) = search(o.clone());
+        assert_eq!(
+            texts(&files),
+            [
+                (1, "timeout db01".to_owned(), false),
+                (2, "timeout db02".to_owned(), true)
+            ]
+        );
+
+        // Lines not matching: everything except the kept line.
+        o.context_lines = 0;
+        o.invert = true;
+        let (files, _, _) = search(o);
+        assert_eq!(
+            texts(&files).iter().map(|l| l.0).collect::<Vec<_>>(),
+            [2, 3, 4, 5]
+        );
     }
 
     #[test]
