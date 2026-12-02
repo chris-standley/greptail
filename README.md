@@ -103,6 +103,9 @@ select and copy part of it there.
   lines are kept per file; line numbers stay correct.
 - **Filter** a file down to the lines that contain a text or regex, or to
   the lines that don't. New lines are filtered as they arrive.
+- **All files** (shown once two or more files are open) adds a tab that
+  interleaves new lines from every open file as they arrive, with a File
+  column. Filter, Find, highlighting and double-click work there too.
 - **Recent** lists the last 20 files you followed.
 - **Line** (Ctrl+G) jumps to a line number.
 - **Find** jumps to the next/previous matching line (Enter or F3, with Shift

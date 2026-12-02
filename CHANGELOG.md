@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tail: an "All files" tab shows new lines from every open file in the order
+  they arrive, with the file name beside each line. It is remembered
+  between runs.
 - Grep: copy or save the list of files with matches (Export menu, or
   right-click All files).
 - Tail: a Recent menu lists the last 20 files followed.
