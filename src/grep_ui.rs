@@ -593,7 +593,7 @@ impl GrepView {
 
         let mono = egui::TextStyle::Monospace.resolve(ui.style());
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
-        let highlight_bg = Color32::from_rgb(255, 220, 80);
+        let highlight_bg = MATCH_BG;
         let text_color = ui.visuals().text_color();
 
         let mut table = TableBuilder::new(ui)
@@ -722,6 +722,17 @@ fn highlighted(
     color: Color32,
     highlight_bg: Color32,
 ) -> LayoutJob {
+    highlight_job(&line.text, &line.ranges, font, color, highlight_bg)
+}
+
+/// Lays out `text` with the byte `ranges` shown as highlighted matches.
+pub fn highlight_job(
+    text: &str,
+    ranges: &[(usize, usize)],
+    font: egui::FontId,
+    color: Color32,
+    highlight_bg: Color32,
+) -> LayoutJob {
     let plain = TextFormat {
         font_id: font.clone(),
         color,
@@ -734,9 +745,8 @@ fn highlighted(
         ..Default::default()
     };
     let mut job = LayoutJob::default();
-    let text = line.text.as_str();
     let mut pos = 0;
-    for &(start, end) in &line.ranges {
+    for &(start, end) in ranges {
         if start < pos || end > text.len() {
             continue;
         }
@@ -747,6 +757,9 @@ fn highlighted(
     job.append(&text[pos..], 0.0, plain);
     job
 }
+
+/// Background colour of highlighted matches.
+pub const MATCH_BG: Color32 = Color32::from_rgb(255, 220, 80);
 
 /// The path relative to whichever search root contains it.
 fn display_path(path: &Path, roots: &[PathBuf]) -> String {
