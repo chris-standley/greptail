@@ -19,8 +19,13 @@ redistributable. Copy it to a server or a USB stick and run it.
 
 ## Settings and portable mode
 
+**Settings…** (top right) holds the editor command and the **text
+encoding** used for files without a byte-order mark: UTF-8 by default, or a
+Windows code page (Western, Central European, Cyrillic, Greek, Turkish),
+Shift_JIS, GBK, Big5 or EUC-KR for older logs.
+
 Settings (search options, history, highlighting rules, open tail files,
-window size) are saved in the user's application data folder:
+editor, encoding, window size) are saved in the user's application data folder:
 `%APPDATA%\Greptail\data` on Windows and
 `~/Library/Application Support/Greptail` on macOS.
 
