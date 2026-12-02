@@ -77,6 +77,8 @@ cargo run --release
   as `file:line:text` (context lines as `file-line-text`), CSV with a
   match/context Type column, or just the lines, or copy them to the clipboard.
   Lines longer than 4 KB are cut.
+- **List of files**: copy or save the paths of the files with matches
+  (Export menu, or right-click *All files*).
 - At most 1,000,000 matching lines are kept per search.
 
 Double-click a line (or right-click > *Open in editor at line N*) to open the
