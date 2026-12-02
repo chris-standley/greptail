@@ -187,6 +187,15 @@ pub struct GrepView {
     without: bool,
     /// A file the user asked to follow in Tail; the app takes it.
     pub follow_request: Option<PathBuf>,
+    /// Keep adding new matching lines after the search finishes.
+    live_on: bool,
+    live: Option<(crate::live::Live, Receiver<SearchEvent>)>,
+    /// Matching lines the live watcher found this frame, for alerts.
+    new_texts: Vec<String>,
+    /// The text of the last search started here.
+    searched: Option<String>,
+    /// New lines arrived while another tab was shown.
+    unseen: bool,
     /// Index into `rows`.
     selected: Option<usize>,
     /// The file around the selected result.
@@ -207,7 +216,95 @@ impl GrepView {
         Self {
             opts,
             history,
+            live_on: true,
             ..Default::default()
+        }
+    }
+
+    /// Starts watching for new lines, once a search has finished.
+    fn start_live(&mut self, ctx: &egui::Context) {
+        self.live = None;
+        let Some((summary, _)) = &self.last else {
+            return;
+        };
+        if !self.live_on || self.without || summary.cancelled || summary.hit_line_limit {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let live = crate::live::start(self.opts.clone(), tx, move || ctx.request_repaint());
+        self.live = Some((live, rx));
+    }
+
+    /// Adds lines found by the live watcher, after the file's other rows.
+    fn add_live(&mut self, f: search::FileResult) {
+        if self.rows.len() as u64 >= search::MAX_LINES {
+            self.live = None;
+            return;
+        }
+        let matches = f.lines.iter().filter(|l| !l.context).count();
+        let n = f.lines.len();
+        self.new_texts.extend(
+            f.lines
+                .iter()
+                .filter(|l| !l.context)
+                .map(|l| l.text.clone()),
+        );
+        let existing = self
+            .files
+            .iter()
+            .position(|e| e.path == f.path && e.shown == f.path);
+        match existing {
+            Some(fi) => {
+                let at = self.files[fi].rows.end;
+                self.rows.splice(
+                    at..at,
+                    f.lines.into_iter().map(|line| Row { file: fi, line }),
+                );
+                for (i, e) in self.files.iter_mut().enumerate() {
+                    if i == fi {
+                        e.rows.end += n;
+                        e.matches += matches;
+                    } else if e.rows.start >= at {
+                        e.rows.start += n;
+                        e.rows.end += n;
+                    }
+                }
+                if let Some(s) = &mut self.selected
+                    && *s >= at
+                {
+                    *s += n;
+                }
+            }
+            None => {
+                let file = self.files.len();
+                let start = self.rows.len();
+                self.rows
+                    .extend(f.lines.into_iter().map(|line| Row { file, line }));
+                self.files.push(FileEntry {
+                    shown: f.path.clone(),
+                    path: f.path,
+                    rows: start..self.rows.len(),
+                    matches,
+                    modified: None,
+                });
+            }
+        }
+        self.matches += matches;
+        self.generation += 1;
+    }
+
+    fn poll_live(&mut self) {
+        let mut found = Vec::new();
+        if let Some((_, rx)) = &self.live {
+            while let Ok(ev) = rx.try_recv() {
+                if let SearchEvent::File(f) = ev {
+                    found.push(f);
+                }
+            }
+        }
+        for f in found {
+            self.add_live(f);
         }
     }
 
@@ -228,6 +325,8 @@ impl GrepView {
         self.last = None;
         self.generation += 1;
         self.without = self.opts.files_without_match;
+        self.searched = Some(self.opts.pattern.clone());
+        self.live = None;
         self.viewer = None;
         self.view_matcher = search::build_highlighter(&self.opts).ok();
 
@@ -283,6 +382,7 @@ impl GrepView {
             self.running = None;
             self.last = Some((summary, searched));
             self.sort_by_path();
+            self.start_live(ctx);
         } else {
             // Keep the elapsed time and file counter moving.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -385,9 +485,75 @@ impl GrepView {
         self.shown_checked = self.rows.len();
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
+    /// Call every frame for every search tab, shown or not.
+    pub fn tick(&mut self, ctx: &egui::Context, highlighting: &Highlighting, shown: bool) {
+        let before = self.rows.len();
+        self.poll(ctx);
+        self.poll_live();
+        if self
+            .new_texts
+            .iter()
+            .any(|t| highlighting.compiled.alerts_on(t))
+        {
+            crate::sound::alert();
+        }
+        self.new_texts.clear();
+        if shown {
+            self.unseen = false;
+        } else if self.rows.len() > before && self.last.is_some() {
+            self.unseen = true;
+        }
+    }
+
+    /// The tab's label: the text searched for, and how many lines matched.
+    pub fn tab_name(&self) -> String {
+        let Some(text) = &self.searched else {
+            return "🔍 New search".into();
+        };
+        let mut text: String = text.chars().take(24).collect();
+        if self
+            .searched
+            .as_ref()
+            .is_some_and(|t| t.chars().count() > 24)
+        {
+            text.push('…');
+        }
+        if self.running.is_some() {
+            format!("🔍 {text} …")
+        } else if self.without {
+            format!(
+                "🔍 {text} ({} files without)",
+                fmt_count(self.files.len() as u64)
+            )
+        } else {
+            format!("🔍 {text} ({})", fmt_count(self.matches as u64))
+        }
+    }
+
+    pub fn tab_hover(&self) -> String {
+        match &self.searched {
+            Some(t) => format!("Search for “{t}” in {}", self.opts.folders),
+            None => "A search that hasn't run yet".into(),
+        }
+    }
+
+    /// New matching lines arrived while another tab was shown.
+    pub fn has_new_lines(&self) -> bool {
+        self.unseen
+    }
+
+    /// Whether a search has run in this tab.
+    pub fn has_results(&self) -> bool {
+        self.searched.is_some()
+    }
+
+    /// Stops any running search, before the tab is closed.
+    pub fn close(&self) {
+        self.stop();
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
         let ctx = ui.ctx().clone();
-        self.poll(&ctx);
         self.update_shown();
         self.handle_keys(&ctx);
 
@@ -399,7 +565,7 @@ impl GrepView {
             .default_size(260.0)
             .show(ui, |ui| self.files_ui(ui));
         egui::CentralPanel::default().show(ui, |ui| {
-            self.toolbar_ui(ui, highlighting);
+            self.toolbar_ui(ui);
             self.update_shown();
             self.table_ui(ui, highlighting);
         });
@@ -794,6 +960,10 @@ impl GrepView {
                     text.push_str(" (stopped)");
                 }
                 ui.label(text);
+                if self.live.is_some() {
+                    ui.separator();
+                    ui.weak("adding new lines as files grow");
+                }
                 if self.refining() || self.file_filter.is_some() {
                     ui.separator();
                     ui.label(format!("{} shown", plural(self.shown.len(), "line")));
@@ -883,7 +1053,7 @@ impl GrepView {
         );
     }
 
-    fn toolbar_ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let has_lines = !self.shown.is_empty();
             let can_export = (has_lines || !self.files.is_empty()) && self.running.is_none();
@@ -919,11 +1089,22 @@ impl GrepView {
                 .response
                 .on_hover_text("Export the lines shown in the table");
             });
-            if ui.button("Highlighting…").clicked() {
-                highlighting.editor_open = true;
-            }
             ui.checkbox(&mut self.wrap, "Wrap")
                 .on_hover_text("Wrap long lines instead of cutting them off");
+            if ui
+                .checkbox(&mut self.live_on, "Live")
+                .on_hover_text(
+                    "Keep adding lines that match as files grow, and search new files \
+                     that appear in the folder",
+                )
+                .changed()
+            {
+                if self.live_on {
+                    self.start_live(ui.ctx());
+                } else {
+                    self.live = None;
+                }
+            }
             ui.separator();
             ui.label("Within results:");
             let mut edit = egui::TextEdit::singleline(&mut self.refine.pattern)
@@ -1224,8 +1405,8 @@ fn followable(path: &Path, shown: &Path) -> bool {
 }
 
 fn follow_button(ui: &mut egui::Ui) -> bool {
-    ui.button("Follow in Tail")
-        .on_hover_text("Open this file in Tail to watch new lines arrive")
+    ui.button("Follow file")
+        .on_hover_text("Open this file in its own tab to watch new lines arrive")
         .clicked()
 }
 

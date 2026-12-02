@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::grep_ui::{GrepView, History};
+use crate::grep_ui::{FileSort, GrepView, History, SavedSearch};
 use crate::highlight::Rule;
 use crate::rules_ui::Highlighting;
 use crate::search::SearchOptions;
@@ -22,8 +22,7 @@ const EDITOR_KEY: &str = "editor_command";
 const ENCODING_KEY: &str = "encoding";
 const ZOOM_KEY: &str = "zoom";
 const SOUND_KEY: &str = "alert_sound";
-const GREP_WRAP_KEY: &str = "grep_wrap";
-const TAIL_WRAP_KEY: &str = "tail_wrap";
+const WRAP_KEY: &str = "wrap";
 
 /// Text size steps offered in Settings, as zoom factors.
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
@@ -40,7 +39,17 @@ enum Mode {
 }
 
 pub struct GreptailApp {
+    /// Whether a search tab (`search`) or a Tail tab is showing.
     mode: Mode,
+    /// Search tabs, and the index of the one shown (or last shown).
+    searches: Vec<GrepView>,
+    search: usize,
+    /// Shared by all search tabs; lent to the one showing while it draws.
+    history: History,
+    saved: Vec<SavedSearch>,
+    /// Settings for new search tabs.
+    file_sort: FileSort,
+    wrap: bool,
     /// Command that opens a file at a line, e.g. `code -g {file}:{line}`.
     editor: String,
     /// Encoding label for files without a byte-order mark.
@@ -50,7 +59,6 @@ pub struct GreptailApp {
     /// Alert sound id from `sound::CHOICES`; empty means the default.
     sound: String,
     settings_open: bool,
-    grep: GrepView,
     tail: TailView,
     highlighting: Highlighting,
 }
@@ -80,9 +88,6 @@ impl GreptailApp {
             .unwrap_or_default();
         let mut tail = TailView::default();
         tail.encoding.clone_from(&encoding);
-        tail.wrap = storage
-            .and_then(|s| eframe::get_value(s, TAIL_WRAP_KEY))
-            .unwrap_or(false);
         tail.recent = storage
             .and_then(|s| eframe::get_value(s, TAIL_RECENT_KEY))
             .unwrap_or_default();
@@ -116,32 +121,148 @@ impl GreptailApp {
         let sound: String = storage
             .and_then(|s| eframe::get_value(s, SOUND_KEY))
             .unwrap_or_default();
+        let wrap = storage
+            .and_then(|s| eframe::get_value(s, WRAP_KEY))
+            .unwrap_or(false);
+        tail.wrap = wrap;
         let mut app = Self {
             mode,
+            searches: Vec::new(),
+            search: 0,
+            history,
+            saved: storage
+                .and_then(|s| eframe::get_value(s, GREP_SAVED_KEY))
+                .unwrap_or_default(),
+            file_sort: storage
+                .and_then(|s| eframe::get_value(s, GREP_FILE_SORT_KEY))
+                .unwrap_or_default(),
+            wrap,
             editor,
             zoom,
             sound,
             settings_open: false,
-            grep: {
-                let mut grep = GrepView::new(opts, history);
-                grep.encoding.clone_from(&encoding);
-                grep.file_sort = storage
-                    .and_then(|s| eframe::get_value(s, GREP_FILE_SORT_KEY))
-                    .unwrap_or_default();
-                grep.wrap = storage
-                    .and_then(|s| eframe::get_value(s, GREP_WRAP_KEY))
-                    .unwrap_or(false);
-                grep.saved = storage
-                    .and_then(|s| eframe::get_value(s, GREP_SAVED_KEY))
-                    .unwrap_or_default();
-                grep
-            },
             encoding,
             tail,
             highlighting: Highlighting::new(rules),
         };
+        if mode == Mode::Grep || app.tail.is_empty() {
+            app.new_search(Some(opts));
+        }
         app.open_paths(paths, &cc.egui_ctx);
         app
+    }
+
+    /// Adds a search tab and shows it. Without `opts`, starts from the
+    /// folders and file names of the search shown last.
+    fn new_search(&mut self, opts: Option<SearchOptions>) {
+        // An unused search tab is already showing: use it.
+        if opts.is_none()
+            && self.mode == Mode::Grep
+            && self
+                .searches
+                .get(self.search)
+                .is_some_and(|g| !g.has_results())
+        {
+            return;
+        }
+        let opts = opts.unwrap_or_else(|| {
+            let base = self.searches.get(self.search).map(|g| &g.opts);
+            SearchOptions {
+                folders: base.map(|o| o.folders.clone()).unwrap_or_default(),
+                include: base.map(|o| o.include.clone()).unwrap_or_default(),
+                exclude: base.map(|o| o.exclude.clone()).unwrap_or_default(),
+                subfolders: base.is_none_or(|o| o.subfolders),
+                ..Default::default()
+            }
+        });
+        let mut grep = GrepView::new(opts, History::default());
+        grep.encoding.clone_from(&self.encoding);
+        grep.file_sort = self.file_sort;
+        self.searches.push(grep);
+        self.search = self.searches.len() - 1;
+        self.mode = Mode::Grep;
+    }
+
+    /// The top bar: buttons, then one row of tabs for searches and files.
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if ui
+                .button("New search")
+                .on_hover_text("Search files in a new tab")
+                .clicked()
+            {
+                self.new_search(None);
+            }
+            if self.tail.open_buttons(ui) {
+                self.mode = Mode::Tail;
+            }
+            if ui.button("Highlighting…").clicked() {
+                self.highlighting.editor_open = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Settings…").clicked() {
+                    self.settings_open = true;
+                }
+            });
+        });
+        ui.add_space(2.0);
+        let mut close = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("tabs")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, g) in self.searches.iter().enumerate() {
+                        let shown = self.mode == Mode::Grep && self.search == i;
+                        let mut text = egui::RichText::new(g.tab_name());
+                        if g.has_new_lines() && !shown {
+                            text = text.strong();
+                        }
+                        let r = ui
+                            .selectable_label(shown, text)
+                            .on_hover_text(g.tab_hover());
+                        if r.clicked() {
+                            self.search = i;
+                            self.mode = Mode::Grep;
+                        }
+                        if r.middle_clicked() {
+                            close = Some(i);
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button("Close").clicked() {
+                                close = Some(i);
+                            }
+                        });
+                        if ui
+                            .add(egui::Button::new("×").small().frame(false))
+                            .on_hover_text("Close")
+                            .clicked()
+                        {
+                            close = Some(i);
+                        }
+                        ui.add_space(6.0);
+                    }
+                    if self.tail.tabs_ui(ui, self.mode == Mode::Tail) {
+                        self.mode = Mode::Tail;
+                    }
+                });
+            });
+        if let Some(i) = close {
+            self.searches[i].close();
+            self.searches.remove(i);
+            if self.search >= i && self.search > 0 {
+                self.search -= 1;
+            }
+        }
+        // Show something that exists.
+        if self.mode == Mode::Tail && self.tail.is_empty() {
+            self.mode = Mode::Grep;
+        }
+        if self.mode == Mode::Grep && self.searches.is_empty() && !self.tail.is_empty() {
+            self.mode = Mode::Tail;
+        }
+        self.search = self.search.min(self.searches.len().saturating_sub(1));
+        ui.add_space(2.0);
     }
 
     /// Opens files in Tail; a folder (the last one given) becomes the Grep
@@ -157,7 +278,14 @@ impl GreptailApp {
             }
         }
         if let Some(dir) = folder {
-            self.grep.opts.folders = dir.display().to_string();
+            if self
+                .searches
+                .get(self.search)
+                .is_none_or(|g| g.has_results())
+            {
+                self.new_search(None);
+            }
+            self.searches[self.search].opts.folders = dir.display().to_string();
             self.mode = Mode::Grep;
         }
     }
@@ -187,25 +315,47 @@ impl eframe::App for GreptailApp {
         }
 
         self.tail.poll(&self.highlighting, self.mode == Mode::Tail);
-
-        egui::Panel::top("mode_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.mode, Mode::Grep, "Grep")
-                    .on_hover_text("Search files");
-                ui.selectable_value(&mut self.mode, Mode::Tail, "Tail")
-                    .on_hover_text("Follow files as they grow");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Settings…").clicked() {
-                        self.settings_open = true;
-                    }
-                });
-            });
-        });
-        match self.mode {
-            Mode::Grep => self.grep.ui(ui, &mut self.highlighting),
-            Mode::Tail => self.tail.ui(ui, &mut self.highlighting),
+        for (i, g) in self.searches.iter_mut().enumerate() {
+            let shown = self.mode == Mode::Grep && self.search == i;
+            g.tick(ui.ctx(), &self.highlighting, shown);
         }
-        if let Some(path) = self.grep.follow_request.take() {
+
+        egui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
+        let wrap = self.wrap;
+        self.tail.wrap = wrap;
+        match self.mode {
+            Mode::Grep => {
+                if let Some(g) = self.searches.get_mut(self.search) {
+                    g.wrap = wrap;
+                    g.history = std::mem::take(&mut self.history);
+                    g.saved = std::mem::take(&mut self.saved);
+                    g.ui(ui, &self.highlighting);
+                    self.history = std::mem::take(&mut g.history);
+                    self.saved = std::mem::take(&mut g.saved);
+                    self.file_sort = g.file_sort;
+                    self.wrap = g.wrap;
+                } else {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.weak(
+                                "New search to search files, or Open file… to follow one. \
+                                 You can also drop files onto this window.",
+                            );
+                        });
+                    });
+                }
+            }
+            Mode::Tail => {
+                self.tail.ui(ui, &self.highlighting);
+                self.wrap = self.tail.wrap;
+            }
+        }
+        let follow: Vec<PathBuf> = self
+            .searches
+            .iter_mut()
+            .filter_map(|g| g.follow_request.take())
+            .collect();
+        for path in follow {
             self.tail.open(path, ui.ctx());
             self.mode = Mode::Tail;
         }
@@ -215,7 +365,9 @@ impl eframe::App for GreptailApp {
         crate::system::set_editor(&self.editor);
         crate::sound::set_sound(&self.sound);
         self.zoom = ui.ctx().zoom_factor();
-        self.grep.encoding.clone_from(&self.encoding);
+        for g in &mut self.searches {
+            g.encoding.clone_from(&self.encoding);
+        }
         self.tail.encoding.clone_from(&self.encoding);
         crate::system::error_window(ui.ctx());
         if self.highlighting.editor_open {
@@ -224,10 +376,12 @@ impl eframe::App for GreptailApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, GREP_OPTIONS_KEY, &self.grep.opts);
-        eframe::set_value(storage, GREP_HISTORY_KEY, &self.grep.history);
-        eframe::set_value(storage, GREP_SAVED_KEY, &self.grep.saved);
-        eframe::set_value(storage, GREP_FILE_SORT_KEY, &self.grep.file_sort);
+        if let Some(g) = self.searches.get(self.search) {
+            eframe::set_value(storage, GREP_OPTIONS_KEY, &g.opts);
+        }
+        eframe::set_value(storage, GREP_HISTORY_KEY, &self.history);
+        eframe::set_value(storage, GREP_SAVED_KEY, &self.saved);
+        eframe::set_value(storage, GREP_FILE_SORT_KEY, &self.file_sort);
         eframe::set_value(storage, RULES_KEY, &self.highlighting.rules);
         eframe::set_value(storage, TAIL_FILES_KEY, &self.tail.open_paths());
         eframe::set_value(storage, TAIL_RECENT_KEY, &self.tail.recent);
@@ -238,8 +392,7 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, ENCODING_KEY, &self.encoding);
         eframe::set_value(storage, ZOOM_KEY, &self.zoom);
         eframe::set_value(storage, SOUND_KEY, &self.sound);
-        eframe::set_value(storage, GREP_WRAP_KEY, &self.grep.wrap);
-        eframe::set_value(storage, TAIL_WRAP_KEY, &self.tail.wrap);
+        eframe::set_value(storage, WRAP_KEY, &self.wrap);
     }
 }
 
@@ -315,7 +468,7 @@ impl GreptailApp {
                 ui.separator();
                 ui.strong("Alert sound");
                 ui.label(
-                    "Played when a new line in Tail matches a highlighting rule marked \
+                    "Played when a new line in a file tab or live search matches a highlighting rule marked \
                      Alert, at most once a second.",
                 );
                 ui.horizontal(|ui| {
@@ -350,7 +503,7 @@ impl GreptailApp {
                 ui.label(
                     "How to read files that have no byte-order mark. UTF-16 files with a \
                      byte-order mark are always read correctly. Applies to new searches \
-                     and to files opened in Tail from now on.",
+                     and to files opened from now on.",
                 );
                 egui::ComboBox::from_id_salt("encoding")
                     .width(300.0)

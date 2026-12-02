@@ -42,8 +42,8 @@ example on a USB stick or a shared tools folder.
 
 ## Opening files from outside
 
-Give Greptail files or a folder when it starts: files open in Tail, and a
-folder becomes the Grep folder.
+Give Greptail files or a folder when it starts: files open in file tabs, and
+a folder becomes the folder of the search tab.
 
 ```
 greptail app.log other.log
@@ -74,11 +74,25 @@ cargo run --release
 
 ## Features
 
-### Grep
+Everything happens in one window with one row of tabs: each search is a tab
+(🔍), and each file you follow is a tab. **New search** opens a search tab,
+**Open file…**, **Recent** and **Newest in folder…** open file tabs, and
+**Highlighting…** edits the colours and alerts that every tab uses. A tab
+that got new lines while you were looking at another one turns bold.
+
+### Search tabs (grep)
 
 - Search one or more folders (separate them with `;`) or single files.
 - Plain text or regular expression; match case; whole word; list the lines
   that do *not* match.
+- **Live** (on by default): once a search has finished, it keeps going.
+  Lines added to the searched files that match are added to the results
+  (checked every second), new files that appear in the folders are searched
+  too, and a file that is truncated or replaced is searched again from the
+  top. Highlighting rules with **Alert** beep for new matches. Untick **Live**
+  to freeze the results. Files inside .gz and .zip aren't watched.
+- Run several searches side by side, each in its own tab; they share the
+  search history and saved searches.
 - **Only lines also containing** a second text, **and not containing** a
   third: for example `timeout`, also containing `db01`, not containing
   `retry`. Both texts use the same Regex, Case and Whole word settings, and
@@ -110,7 +124,7 @@ cargo run --release
   the list).
 - **List files without a match** lists the text files that don't contain the
   text at all (binary files are skipped), ready to copy or save from Export.
-- Right-click a result or a file in the list > **Follow in Tail** to watch that
+- Right-click a result or a file in the list > **Follow file** to watch that
   file grow.
 - **Within results** narrows the table to the lines that contain a text or
   regex (or don't) without searching again.
@@ -135,13 +149,13 @@ through the rest of the file (up to 50,000 lines either side; files inside
 .gz and .zip too). Matches are highlighted, and you can select and copy text
 there. **Back to match** scrolls back to the line.
 
-**Wrap** (in Grep and Tail) wraps long lines instead of cutting them off.
+**Wrap** (in search and file tabs) wraps long lines instead of cutting them off.
 
-### Tail
+### File tabs (tail)
 
 - Follow several files at once, one tab each. Open them with **Open file…**
   or drop them onto the window; they reopen the next time Greptail starts.
-  Dropping a folder onto the window puts it in Grep's **In folder**.
+  Dropping a folder onto the window puts it in the search tab's **In folder**.
 - New lines show up within a quarter of a second, and the view stays at the
   end while **Follow** is on (scroll up to read back; scroll to the end to
   resume).
@@ -167,7 +181,7 @@ there. **Back to match** scrolls back to the line.
 - **Find** jumps to the next/previous matching line (Enter or F3, with Shift
   to go back) and highlights the matches. Finding turns Follow off so the
   view stays put.
-- The same highlighting rules as Grep. Tick **Alert** on a rule to beep when
+- The same highlighting rules as searches. Tick **Alert** on a rule to beep when
   a new line matches. A tab with an alert you haven't seen turns red; a tab
   with new lines turns bold. **Mute alerts** silences one file.
 
@@ -175,7 +189,7 @@ there. **Back to match** scrolls back to the line.
 
 Ctrl on Windows, Cmd on a Mac.
 
-| Keys | Grep | Tail |
+| Keys | Search tab | File tab |
 | --- | --- | --- |
 | Ctrl+F | Go to the search box | Go to the Find box |
 | Enter / F5 | Search | Find next (Enter in Find) |

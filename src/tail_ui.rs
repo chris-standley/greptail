@@ -474,8 +474,8 @@ impl TailView {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
-        egui::Panel::top("tail_toolbar").show(ui, |ui| self.toolbar_ui(ui, highlighting));
+    pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
+        egui::Panel::top("tail_toolbar").show(ui, |ui| self.toolbar_ui(ui));
         egui::Panel::bottom("tail_status").show(ui, |ui| self.status_ui(ui));
         let find = self.find_matcher().cloned();
         if let Some(tab) = self.tabs.get(self.active)
@@ -641,43 +641,50 @@ impl TailView {
         }
     }
 
-    fn toolbar_ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.button("Open file…").clicked()
-                && let Some(paths) = rfd::FileDialog::new().pick_files()
-            {
-                for p in paths {
-                    self.open(p, ui.ctx());
-                }
-            }
-            let mut reopen = None;
-            ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
-                ui.menu_button("Recent", |ui| {
-                    for p in &self.recent {
-                        let open = self.tabs.iter().any(|t| t.path == *p);
-                        let label = p.display().to_string();
-                        if ui
-                            .add(egui::Button::new(label).truncate().selected(open))
-                            .clicked()
-                        {
-                            reopen = Some(p.clone());
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Clear list").clicked() {
-                        self.recent
-                            .retain(|p| self.tabs.iter().any(|t| t.path == *p));
-                    }
-                });
-            });
-            if let Some(p) = reopen {
+    /// Open file…, Recent and Newest in folder…, for the app's top bar.
+    /// True if a tab was opened.
+    pub fn open_buttons(&mut self, ui: &mut egui::Ui) -> bool {
+        let before = (self.tabs.len(), self.active);
+        if ui
+            .button("Open file…")
+            .on_hover_text("Follow files as they grow")
+            .clicked()
+            && let Some(paths) = rfd::FileDialog::new().pick_files()
+        {
+            for p in paths {
                 self.open(p, ui.ctx());
             }
-            self.newest_menu(ui);
-            if ui.button("Highlighting…").clicked() {
-                highlighting.editor_open = true;
-            }
+        }
+        let mut reopen = None;
+        ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+            ui.menu_button("Recent", |ui| {
+                for p in &self.recent {
+                    let open = self.tabs.iter().any(|t| t.path == *p);
+                    let label = p.display().to_string();
+                    if ui
+                        .add(egui::Button::new(label).truncate().selected(open))
+                        .clicked()
+                    {
+                        reopen = Some(p.clone());
+                    }
+                }
+                ui.separator();
+                if ui.button("Clear list").clicked() {
+                    self.recent
+                        .retain(|p| self.tabs.iter().any(|t| t.path == *p));
+                }
+            });
+        });
+        if let Some(p) = reopen {
+            self.open(p, ui.ctx());
+        }
+        self.newest_menu(ui);
+        before != (self.tabs.len(), self.active)
+    }
+
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
             if self.tabs.iter().filter(|t| !t.is_merged()).count() >= 2
                 && !self.has_merged()
                 && ui
@@ -691,11 +698,11 @@ impl TailView {
                 self.open_merged();
             }
             if !self.tabs.is_empty() {
-                ui.separator();
                 ui.checkbox(&mut self.wrap, "Wrap")
                     .on_hover_text("Wrap long lines instead of cutting them off");
             }
             if let Some(tab) = self.tabs.get_mut(self.active) {
+                ui.separator();
                 ui.checkbox(&mut tab.follow, "Follow")
                     .on_hover_text("Keep the newest lines in view");
                 if !tab.is_merged() {
@@ -712,8 +719,6 @@ impl TailView {
             }
         });
         if !self.tabs.is_empty() {
-            ui.add_space(2.0);
-            self.tabs_ui(ui);
             ui.add_space(2.0);
             self.filter_find_ui(ui);
         }
@@ -778,12 +783,14 @@ impl TailView {
         response.on_hover_text("Follow the newest file in a folder that matches a pattern");
     }
 
-    fn tabs_ui(&mut self, ui: &mut egui::Ui) {
+    /// The tab buttons, for the app's tab row. `shown` is false while
+    /// another view is showing. True if a tab was clicked.
+    pub fn tabs_ui(&mut self, ui: &mut egui::Ui, shown: bool) -> bool {
         let mut close = None;
-        egui::ScrollArea::horizontal()
-            .id_salt("tail_tabs")
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
+        let mut clicked = false;
+        {
+            {
+                {
                     for (i, tab) in self.tabs.iter().enumerate() {
                         let mut text = RichText::new(tab.name());
                         if tab.alerted {
@@ -802,10 +809,11 @@ impl TailView {
                             tab.path.display().to_string()
                         };
                         let r = ui
-                            .selectable_label(self.active == i, text)
+                            .selectable_label(shown && self.active == i, text)
                             .on_hover_text(hover);
                         if r.clicked() {
                             self.active = i;
+                            clicked = true;
                         }
                         if r.middle_clicked() {
                             close = Some(i);
@@ -827,14 +835,20 @@ impl TailView {
                         }
                         ui.add_space(6.0);
                     }
-                });
-            });
+                }
+            }
+        }
         if let Some(i) = close {
             self.tabs.remove(i);
             if self.active >= i && self.active > 0 {
                 self.active -= 1;
             }
         }
+        clicked
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
     }
 
     fn status_ui(&self, ui: &mut egui::Ui) {

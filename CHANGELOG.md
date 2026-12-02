@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- One window instead of separate Grep and Tail modes: searches and followed
+  files are tabs in one row. New search opens another search tab; searches
+  share history and saved searches. The Wrap setting is shared.
+- Grep: Live searches. After a search finishes, new matching lines in the
+  searched files, and matches in new files, are added as they appear.
+  Highlighting rules with Alert beep for them.
 - Start Greptail with files (open in Tail) or a folder (the Grep folder):
   from a command line, Windows' Open with, or dropping files on the exe.
   Dropping a folder on the window sets the Grep folder.
