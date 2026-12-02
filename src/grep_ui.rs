@@ -389,12 +389,20 @@ impl GrepView {
                             }),
                     );
                     submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                        r.request_focus();
+                    }
+                    submit |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
+                    if running && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.stop();
+                    }
                     if let Some(v) = history_button(ui, "hist_pattern", &self.history.patterns) {
                         self.opts.pattern = v;
                     }
                     if running {
                         if ui
                             .add_sized([80.0, 20.0], egui::Button::new("Stop"))
+                            .on_hover_text("Stop searching (Esc)")
                             .clicked()
                         {
                             self.stop();
@@ -402,6 +410,7 @@ impl GrepView {
                     } else {
                         submit |= ui
                             .add_sized([80.0, 20.0], egui::Button::new("Search"))
+                            .on_hover_text("Search (Enter in a field, or F5)")
                             .clicked();
                     }
                 });
