@@ -10,12 +10,14 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, RichText, TextFormat, text::LayoutJob};
 use egui_extras::{Column, TableBuilder};
+use grep_regex::RegexMatcher;
 
 use crate::export;
 use crate::highlight::Style;
 use crate::rules_ui::Highlighting;
 use crate::search::{self, LineMatch, Progress, SearchEvent, SearchOptions, SearchSummary};
 use crate::system;
+use crate::tail_buffer::is_match;
 
 /// Recently used values, newest first.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -98,6 +100,17 @@ pub struct GrepView {
     matches: usize,
     /// Index into `files` when the table shows a single file.
     file_filter: Option<usize>,
+    /// "Within results": narrows the table to rows that match (or don't).
+    refine: SearchOptions,
+    refine_error: Option<String>,
+    refine_matcher: Option<RegexMatcher>,
+    /// Indexes into `rows` that the table shows, in order.
+    shown: Vec<usize>,
+    /// What `shown` was built for, and how many rows it has looked at.
+    shown_key: Option<(Option<usize>, SearchOptions, u64)>,
+    shown_checked: usize,
+    /// Bumped whenever `rows` is replaced or reordered.
+    generation: u64,
     /// Index into `rows`.
     selected: Option<usize>,
     scroll_to_selected: bool,
@@ -133,6 +146,7 @@ impl GrepView {
         self.file_filter = None;
         self.selected = None;
         self.last = None;
+        self.generation += 1;
 
         let (tx, rx) = mpsc::channel();
         let progress = Arc::new(Progress::default());
@@ -194,6 +208,7 @@ impl GrepView {
     /// Results arrive in whatever order the worker threads finish; once the
     /// search ends, order them by path so the list is stable.
     fn sort_by_path(&mut self) {
+        self.generation += 1;
         let mut order: Vec<usize> = (0..self.files.len()).collect();
         order.sort_by(|&a, &b| self.files[a].shown.cmp(&self.files[b].shown));
         let mut old_rows: Vec<Option<Row>> = std::mem::take(&mut self.rows)
@@ -219,16 +234,55 @@ impl GrepView {
         }
     }
 
-    fn visible_rows(&self) -> Range<usize> {
+    /// Rows of the chosen file, or all rows.
+    fn file_rows(&self) -> Range<usize> {
         match self.file_filter {
             Some(f) => self.files[f].rows.clone(),
             None => 0..self.rows.len(),
         }
     }
 
+    fn refining(&self) -> bool {
+        !self.refine.pattern.is_empty()
+    }
+
+    /// Brings `shown` up to date with the file chosen, the "Within results"
+    /// filter, and rows that arrived since the last frame.
+    fn update_shown(&mut self) {
+        let key = (self.file_filter, self.refine.clone(), self.generation);
+        if self.shown_key.as_ref() != Some(&key) {
+            self.shown.clear();
+            self.shown_checked = 0;
+            self.refine_error = None;
+            self.refine_matcher = None;
+            if self.refining() {
+                match search::build_matcher(&self.refine) {
+                    Ok(m) => self.refine_matcher = Some(m),
+                    Err(e) => self.refine_error = Some(e),
+                }
+            }
+            self.shown_key = Some(key);
+        }
+        let range = self.file_rows();
+        let from = self.shown_checked.max(range.start);
+        let to = self.rows.len().min(range.end);
+        let invert = self.refine.invert;
+        for i in from..to {
+            let keep = self
+                .refine_matcher
+                .as_ref()
+                .is_none_or(|m| is_match(m, &self.rows[i].line.text) != invert);
+            if keep {
+                self.shown.push(i);
+            }
+        }
+        self.shown_checked = self.rows.len();
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        self.update_shown();
         self.handle_keys(&ctx);
 
         egui::Panel::top("grep_form").show(ui, |ui| self.form_ui(ui));
@@ -249,6 +303,7 @@ impl GrepView {
             .show(ui, |ui| self.files_ui(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             self.toolbar_ui(ui, highlighting);
+            self.update_shown();
             self.table_ui(ui, highlighting);
         });
 
@@ -261,7 +316,6 @@ impl GrepView {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let visible = self.visible_rows();
         let (up, down, copy) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::ArrowUp),
@@ -269,16 +323,19 @@ impl GrepView {
                 i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
             )
         });
-        if visible.is_empty() {
+        if self.shown.is_empty() {
             return;
         }
         if down || up {
-            let next = match self.selected.filter(|s| visible.contains(s)) {
-                None => visible.start,
-                Some(s) if down => (s + 1).min(visible.end - 1),
-                Some(s) => s.saturating_sub(1).max(visible.start),
+            let pos = self
+                .selected
+                .and_then(|s| self.shown.binary_search(&s).ok());
+            let next = match pos {
+                None => 0,
+                Some(p) if down => (p + 1).min(self.shown.len() - 1),
+                Some(p) => p.saturating_sub(1),
             };
-            self.selected = Some(next);
+            self.selected = Some(self.shown[next]);
             self.scroll_to_selected = true;
         }
         if copy && let Some(s) = self.selected {
@@ -472,6 +529,10 @@ impl GrepView {
                     text.push_str(" (stopped)");
                 }
                 ui.label(text);
+                if self.refining() || self.file_filter.is_some() {
+                    ui.separator();
+                    ui.label(format!("{} shown", plural(self.shown.len(), "line")));
+                }
                 if summary.hit_line_limit {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
@@ -531,7 +592,7 @@ impl GrepView {
 
     fn toolbar_ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
         ui.horizontal(|ui| {
-            let can_export = !self.visible_rows().is_empty() && self.running.is_none();
+            let can_export = !self.shown.is_empty() && self.running.is_none();
             ui.add_enabled_ui(can_export, |ui| {
                 ui.menu_button("Export", |ui| {
                     let mut chosen = None;
@@ -558,15 +619,30 @@ impl GrepView {
                     }
                 })
                 .response
-                .on_hover_text(if self.file_filter.is_some() {
-                    "Export the lines of the selected file"
-                } else {
-                    "Export all matching lines"
-                });
+                .on_hover_text("Export the lines shown in the table");
             });
             if ui.button("Highlighting…").clicked() {
                 highlighting.editor_open = true;
             }
+            ui.separator();
+            ui.label("Within results:");
+            let mut edit = egui::TextEdit::singleline(&mut self.refine.pattern)
+                .desired_width(180.0)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("Show only lines containing…");
+            if self.refine_error.is_some() {
+                edit = edit.text_color(ui.visuals().error_fg_color);
+            }
+            let r = ui.add(edit).on_hover_text(
+                "Narrow the table without searching again. Export uses what is shown.",
+            );
+            if let Some(e) = &self.refine_error {
+                r.on_hover_text(e);
+            }
+            ui.checkbox(&mut self.refine.regex, "Regex");
+            ui.checkbox(&mut self.refine.match_case, "Case");
+            ui.checkbox(&mut self.refine.invert, "Not matching")
+                .on_hover_text("Show the lines that do not match instead");
             match &self.export_status {
                 Some(Ok(msg)) => {
                     ui.weak(msg);
@@ -612,7 +688,7 @@ impl GrepView {
     }
 
     fn export_rows(&self) -> impl Iterator<Item = (&Path, u64, &str, bool)> {
-        self.visible_rows().map(|i| {
+        self.shown.iter().map(|&i| {
             let r = &self.rows[i];
             (
                 self.files[r.file].shown.as_path(),
@@ -639,7 +715,7 @@ impl GrepView {
             let mut out = std::io::BufWriter::new(f);
             export::write(&mut out, format, self.export_rows())
         });
-        let count = self.visible_rows().len();
+        let count = self.shown.len();
         self.export_status = Some(match result {
             Ok(()) => Ok(format!(
                 "Saved {} to {}",
@@ -651,10 +727,15 @@ impl GrepView {
     }
 
     fn table_ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
-        let visible = self.visible_rows();
-        if visible.is_empty() {
+        if self.shown.is_empty() {
             ui.centered_and_justified(|ui| {
-                let msg = if self.running.is_some() {
+                let msg = if self.refining() && !self.file_rows().is_empty() {
+                    if self.refine_error.is_some() {
+                        "The Within results pattern is not valid"
+                    } else {
+                        "No results match Within results"
+                    }
+                } else if self.running.is_some() {
                     "Searching…"
                 } else if self.last.is_some() {
                     "No matches"
@@ -683,7 +764,9 @@ impl GrepView {
         if self.scroll_to_selected
             && let Some(s) = self.selected
         {
-            table = table.scroll_to_row(s - visible.start, None);
+            if let Ok(p) = self.shown.binary_search(&s) {
+                table = table.scroll_to_row(p, None);
+            }
             self.scroll_to_selected = false;
         }
 
@@ -701,8 +784,8 @@ impl GrepView {
                 });
             })
             .body(|body| {
-                body.rows(row_height, visible.len(), |mut row| {
-                    let idx = visible.start + row.index();
+                body.rows(row_height, self.shown.len(), |mut row| {
+                    let idx = self.shown[row.index()];
                     let r = &self.rows[idx];
                     let path = &self.files[r.file].path;
                     let shown = &self.files[r.file].shown;

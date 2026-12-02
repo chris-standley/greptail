@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Grep: "Within results" narrows the table to lines that contain a text or
+  regex, or that don't, without searching again. Export, arrow keys and the
+  status bar ("N lines shown") follow it.
 - Settings: text size (75% to 250%), also changed with Ctrl/Cmd + and −,
   and remembered. Context lines moved up beside the file limits so the
   options fit on one line at larger sizes.
