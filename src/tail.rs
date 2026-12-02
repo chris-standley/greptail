@@ -336,6 +336,36 @@ mod tests {
     }
 
     #[test]
+    fn rename_rotation_follows_the_new_file() {
+        // app.log is renamed to app.log.0 and a fresh app.log is started,
+        // possibly a moment later.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("app.log");
+        fs::write(
+            &p,
+            "before rotation
+",
+        )
+        .unwrap();
+        let mut t = Tailer::new(&p);
+        t.poll();
+        fs::rename(&p, dir.path().join("app.log.0")).unwrap();
+        let gap = t.poll();
+        assert!(texts(&gap).is_empty());
+        fs::write(
+            &p,
+            "after rotation
+",
+        )
+        .unwrap();
+        let u = t.poll();
+        assert!(u.contains(&Update::Reset), "{u:?}");
+        assert_eq!(lines(&u), [(1, "after rotation".into(), false)]);
+        append(&p, b"more\n");
+        assert_eq!(lines(&t.poll()), [(2, "more".into(), false)]);
+    }
+
+    #[test]
     fn big_file_loads_only_the_end_with_right_line_numbers() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.log");

@@ -120,8 +120,13 @@ select and copy part of it there.
 - New lines show up within a quarter of a second, and the view stays at the
   end while **Follow** is on (scroll up to read back; scroll to the end to
   resume).
-- Truncated or replaced (rotated) files are reloaded from the start. Files
-  that don't exist yet are picked up when they appear. UTF-16 is decoded.
+- Truncated or replaced (rotated) files are reloaded from the start, so a
+  log that is renamed to `app.log.0` and started again keeps being followed.
+  Files that don't exist yet are picked up when they appear. UTF-16 is
+  decoded.
+- Numbered logs: open `app.log.3` and the tab moves on to `app.log.4` (or any
+  higher number) once that becomes the newest file in the folder. Opening an
+  older numbered file doesn't jump to a newer one that is already there.
 - Big files: only the last 64 MB is loaded at first, and at most 1,000,000
   lines are kept per file; line numbers stay correct.
 - **Filter** a file down to the lines that contain a text or regex, or to
