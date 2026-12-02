@@ -84,6 +84,8 @@ select and copy part of it there.
   lines are kept per file; line numbers stay correct.
 - **Filter** a file down to the lines that contain a text or regex, or to
   the lines that don't. New lines are filtered as they arrive.
+- **Recent** lists the last 20 files you followed.
+- **Line** (Ctrl+G) jumps to a line number.
 - **Find** jumps to the next/previous matching line (Enter or F3, with Shift
   to go back) and highlights the matches. Finding turns Follow off so the
   view stays put.

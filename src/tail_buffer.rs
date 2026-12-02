@@ -75,6 +75,25 @@ impl LineBuffer {
         }
     }
 
+    /// The shown line closest to line `number`: itself if shown, else the
+    /// next shown line after it, else the last one.
+    pub fn nearest_shown(&self, number: u64) -> Option<u64> {
+        let len = self.len();
+        if len == 0 {
+            return None;
+        }
+        let pos = match self.filter {
+            Some(_) => match self.view[self.view_start..].binary_search(&number) {
+                Ok(p) | Err(p) => p,
+            },
+            None => {
+                let first = self.lines.front()?.0;
+                number.saturating_sub(first) as usize
+            }
+        };
+        self.get(pos.min(len - 1)).map(|(n, _)| *n)
+    }
+
     pub fn push(&mut self, number: u64, text: String) {
         if let Some(f) = &self.filter
             && f.keeps(&text)
@@ -218,6 +237,22 @@ mod tests {
         assert_eq!(shown(&b), [3, 5]);
         b.trim(0);
         assert_eq!(b.len(), 0);
+    }
+
+    #[test]
+    fn nearest_shown_line() {
+        let mut b = buffer(&["a", "x", "b", "x", "c"]);
+        assert_eq!(b.nearest_shown(3), Some(3));
+        assert_eq!(b.nearest_shown(0), Some(1));
+        assert_eq!(b.nearest_shown(99), Some(5));
+        b.set_filter(Some(Filter {
+            matcher: matcher("x"),
+            invert: false,
+        }));
+        assert_eq!(b.nearest_shown(3), Some(4));
+        assert_eq!(b.nearest_shown(2), Some(2));
+        assert_eq!(b.nearest_shown(5), Some(4));
+        assert_eq!(LineBuffer::default().nearest_shown(1), None);
     }
 
     #[test]

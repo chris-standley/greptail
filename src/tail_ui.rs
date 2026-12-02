@@ -17,6 +17,8 @@ use crate::tail::{self, Update};
 use crate::tail_buffer::{Filter, LineBuffer};
 use crate::{sound, system};
 
+const RECENT_LEN: usize = 20;
+
 /// Lines kept per file; older ones are dropped as new ones arrive.
 pub const MAX_LINES: usize = 1_000_000;
 
@@ -116,6 +118,9 @@ pub struct TailView {
     active: usize,
     /// Encoding label for files without a byte-order mark, from Settings.
     pub encoding: String,
+    /// Recently opened files, newest first.
+    pub recent: Vec<PathBuf>,
+    goto: String,
     find: SearchOptions,
     /// `find` compiled, and the options it was compiled from.
     find_matcher: Option<(SearchOptions, Result<RegexMatcher, String>)>,
@@ -133,6 +138,9 @@ impl TailView {
             self.active = i;
             return;
         }
+        self.recent.retain(|p| *p != path);
+        self.recent.insert(0, path.clone());
+        self.recent.truncate(RECENT_LEN);
         self.tabs.push(Tab::open(path, &self.encoding, ctx));
         self.active = self.tabs.len() - 1;
     }
@@ -277,6 +285,28 @@ impl TailView {
                 tab.apply_filter();
             }
             ui.separator();
+            ui.label("Line:");
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.goto)
+                        .desired_width(70.0)
+                        .hint_text("Go to"),
+                )
+                .on_hover_text("Type a line number and press Enter (Ctrl+G)");
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
+                r.request_focus();
+            }
+            if r.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && let Ok(n) = self.goto.trim().parse::<u64>()
+                && let Some(tab) = self.tabs.get_mut(self.active)
+                && let Some(n) = tab.lines.nearest_shown(n)
+            {
+                tab.selected = Some(n);
+                tab.scroll_to = Some(n);
+                tab.follow = false;
+            }
+            ui.separator();
             ui.label("Find:");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.find.pattern)
@@ -326,6 +356,29 @@ impl TailView {
                 for p in paths {
                     self.open(p, ui.ctx());
                 }
+            }
+            let mut reopen = None;
+            ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                ui.menu_button("Recent", |ui| {
+                    for p in &self.recent {
+                        let open = self.tabs.iter().any(|t| t.path == *p);
+                        let label = p.display().to_string();
+                        if ui
+                            .add(egui::Button::new(label).truncate().selected(open))
+                            .clicked()
+                        {
+                            reopen = Some(p.clone());
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Clear list").clicked() {
+                        self.recent
+                            .retain(|p| self.tabs.iter().any(|t| t.path == *p));
+                    }
+                });
+            });
+            if let Some(p) = reopen {
+                self.open(p, ui.ctx());
             }
             if ui.button("Highlighting…").clicked() {
                 highlighting.editor_open = true;
