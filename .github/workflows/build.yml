@@ -10,6 +10,16 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# A newer push to the same PR or branch cancels the run still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+# To save Actions minutes, pull requests and pushes to main only run the
+# Linux job (which also type-checks the Windows and macOS code). The Windows
+# and macOS builds, which cost 2x and 10x the minutes, run for release tags
+# and when started by hand (Actions > Build > Run workflow).
+
 jobs:
   check:
     name: Lint and test (Linux)
@@ -19,13 +29,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: x86_64-pc-windows-msvc, aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Lint the Windows and macOS code
+        run: |
+          cargo clippy --target x86_64-pc-windows-msvc -- -D warnings
+          cargo clippy --target aarch64-apple-darwin -- -D warnings
 
   windows:
     name: Windows x64
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +61,7 @@ jobs:
 
   macos:
     name: macOS universal
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

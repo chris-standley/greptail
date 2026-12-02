@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- CI: pull requests and pushes to main run only the Linux checks (now also
+  linting the Windows and macOS code); the Windows and macOS builds run for
+  release tags or when started by hand, to save Actions minutes.
 - Highlighting rules: Export… to a `.greptail-rules` file and Import… to add
   rules from one, so a team can share the same colours and alerts.
 - Grep: right-click a result or a file > Follow in Tail opens it in Tail.

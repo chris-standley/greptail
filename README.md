@@ -42,9 +42,12 @@ example on a USB stick or a shared tools folder.
 
 ## Download
 
-Every push to `main` and every pull request builds both platforms in GitHub
-Actions; the binaries are attached to the workflow run as artifacts. Tagging a
-commit `vX.Y.Z` publishes a GitHub release with both files.
+To get the latest build, open **Actions > Build > Run workflow** on GitHub and
+run it on `main`; the Windows and macOS files are attached to that run as
+artifacts. Tagging a commit `vX.Y.Z` builds both and publishes a GitHub
+release with them. Pull requests and pushes to `main` only run the Linux
+checks (tests, plus lint for the Windows and macOS code) to save Actions
+minutes.
 
 ## Building from source
 
