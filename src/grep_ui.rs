@@ -636,6 +636,121 @@ impl GrepView {
             .num_columns(2)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
+                ui.label("In folder:");
+                ui.horizontal(|ui| {
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.opts.folders)
+                                .desired_width(ui.available_width() - 520.0)
+                                .hint_text("Folder or file; separate several with ;"),
+                        )
+                        .on_hover_text("One or more folders or files, separated by ;");
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(v) = history_button(ui, "hist_folders", &self.history.folders) {
+                        self.opts.folders = v;
+                    }
+                    if ui
+                        .add_sized([80.0, 20.0], egui::Button::new("Browse…"))
+                        .clicked()
+                    {
+                        let mut dialog = rfd::FileDialog::new();
+                        if let Some(first) = search::split_list(&self.opts.folders).next() {
+                            dialog = dialog.set_directory(first);
+                        }
+                        if let Some(dir) = dialog.pick_folder() {
+                            self.opts.folders = dir.display().to_string();
+                        }
+                    }
+                    ui.checkbox(&mut self.opts.subfolders, "Include subfolders");
+                    ui.checkbox(&mut self.opts.archives, "Search inside .gz and .zip")
+                        .on_hover_text(
+                            "Also search compressed files. File name patterns apply to the \
+                             files inside them (app.log.gz counts as app.log).",
+                        );
+                });
+                ui.end_row();
+
+                ui.label("File names:");
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 102.0) / 2.0;
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.opts.include)
+                                .desired_width(w)
+                                .hint_text("All files, or e.g. *.log;*.txt"),
+                        )
+                        .on_hover_text(
+                            "Only search files whose names match one of these patterns, \
+                             separated by ;. Leave empty to search all files.",
+                        );
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(v) = history_button(ui, "hist_include", &self.history.includes) {
+                        self.opts.include = v;
+                    }
+                    ui.label("Exclude:");
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.opts.exclude)
+                                .desired_width(w)
+                                .hint_text("e.g. *.gz;archive"),
+                        )
+                        .on_hover_text(
+                            "Skip files and folders whose names match one of these \
+                             patterns, separated by ;.",
+                        );
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                });
+                ui.end_row();
+
+                ui.label("");
+                let set = [
+                    &self.opts.larger_than,
+                    &self.opts.smaller_than,
+                    &self.opts.modified_within,
+                ]
+                .iter()
+                .any(|v| !v.trim().is_empty());
+                egui::CollapsingHeader::new(if set {
+                    "Size and date (in use)"
+                } else {
+                    "Size and date"
+                })
+                .id_salt("size_and_date")
+                .default_open(set)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                    let field = |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, tip: &str| {
+                        ui.label(label);
+                        let r = ui
+                            .add(egui::TextEdit::singleline(value).desired_width(90.0).hint_text(hint))
+                            .on_hover_text(tip);
+                        r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    };
+                    submit |= field(
+                        ui,
+                        "larger than",
+                        &mut self.opts.larger_than,
+                        "e.g. 500KB",
+                        "Skip files this size or smaller. Units: B, KB, MB, GB (KB if none).",
+                    );
+                    submit |= field(
+                        ui,
+                        "smaller than",
+                        &mut self.opts.smaller_than,
+                        "e.g. 2MB",
+                        "Skip files this size or larger. Units: B, KB, MB, GB (KB if none).",
+                    );
+                    submit |= field(
+                        ui,
+                        "modified within",
+                        &mut self.opts.modified_within,
+                        "e.g. 12h",
+                        "Skip files not modified within this long. Units: m, h, d, w (days if none).",
+                    );
+                    });
+                });
+                ui.end_row();
+
                 ui.label("Search for:");
                 ui.horizontal(|ui| {
                     let r = ui.add(
@@ -708,96 +823,13 @@ impl GrepView {
                 });
                 ui.end_row();
 
-                ui.label("In folder:");
+                ui.label("");
                 ui.horizontal(|ui| {
-                    let r = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.opts.folders)
-                                .desired_width(ui.available_width() - 122.0)
-                                .hint_text("Folder or file; separate several with ;"),
-                        )
-                        .on_hover_text("One or more folders or files, separated by ;");
-                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if let Some(v) = history_button(ui, "hist_folders", &self.history.folders) {
-                        self.opts.folders = v;
-                    }
-                    if ui
-                        .add_sized([80.0, 20.0], egui::Button::new("Browse…"))
-                        .clicked()
-                    {
-                        let mut dialog = rfd::FileDialog::new();
-                        if let Some(first) = search::split_list(&self.opts.folders).next() {
-                            dialog = dialog.set_directory(first);
-                        }
-                        if let Some(dir) = dialog.pick_folder() {
-                            self.opts.folders = dir.display().to_string();
-                        }
-                    }
-                });
-                ui.end_row();
-
-                ui.label("File names:");
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 102.0) / 2.0;
-                    let r = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.opts.include)
-                                .desired_width(w)
-                                .hint_text("All files, or e.g. *.log;*.txt"),
-                        )
-                        .on_hover_text(
-                            "Only search files whose names match one of these patterns, \
-                             separated by ;. Leave empty to search all files.",
-                        );
-                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if let Some(v) = history_button(ui, "hist_include", &self.history.includes) {
-                        self.opts.include = v;
-                    }
-                    ui.label("Exclude:");
-                    let r = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.opts.exclude)
-                                .desired_width(w)
-                                .hint_text("e.g. *.gz;archive"),
-                        )
-                        .on_hover_text(
-                            "Skip files and folders whose names match one of these \
-                             patterns, separated by ;.",
-                        );
-                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                });
-                ui.end_row();
-
-                ui.label("Only files:");
-                ui.horizontal(|ui| {
-                    let field = |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, tip: &str| {
-                        ui.label(label);
-                        let r = ui
-                            .add(egui::TextEdit::singleline(value).desired_width(90.0).hint_text(hint))
-                            .on_hover_text(tip);
-                        r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    };
-                    submit |= field(
-                        ui,
-                        "larger than",
-                        &mut self.opts.larger_than,
-                        "e.g. 500KB",
-                        "Skip files this size or smaller. Units: B, KB, MB, GB (KB if none).",
-                    );
-                    submit |= field(
-                        ui,
-                        "smaller than",
-                        &mut self.opts.smaller_than,
-                        "e.g. 2MB",
-                        "Skip files this size or larger. Units: B, KB, MB, GB (KB if none).",
-                    );
-                    submit |= field(
-                        ui,
-                        "modified within",
-                        &mut self.opts.modified_within,
-                        "e.g. 12h",
-                        "Skip files not modified within this long. Units: m, h, d, w (days if none).",
-                    );
+                    ui.checkbox(&mut self.opts.regex, "Regular expression");
+                    ui.checkbox(&mut self.opts.match_case, "Match case");
+                    ui.checkbox(&mut self.opts.whole_word, "Whole word");
+                    ui.checkbox(&mut self.opts.invert, "Lines not matching")
+                        .on_hover_text("List the lines that do not contain the text");
                     ui.separator();
                     ui.label("Context lines:");
                     ui.add_enabled(
@@ -810,22 +842,6 @@ impl GrepView {
                         .on_hover_text(
                             "Instead of matching lines, list the text files that don't \
                              contain the text at all",
-                        );
-                });
-                ui.end_row();
-
-                ui.label("");
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.opts.regex, "Regular expression");
-                    ui.checkbox(&mut self.opts.match_case, "Match case");
-                    ui.checkbox(&mut self.opts.whole_word, "Whole word");
-                    ui.checkbox(&mut self.opts.invert, "Lines not matching")
-                        .on_hover_text("List the lines that do not contain the text");
-                    ui.checkbox(&mut self.opts.subfolders, "Include subfolders");
-                    ui.checkbox(&mut self.opts.archives, "Inside .gz and .zip")
-                        .on_hover_text(
-                            "Also search compressed files. File name patterns apply to the \
-                             files inside them (app.log.gz counts as app.log).",
                         );
                     ui.separator();
                     self.saved_menu(ui);

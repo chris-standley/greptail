@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Search form reordered top-down: folder (with Include subfolders and
+  Search inside .gz and .zip next to it), file names, size and date (folded
+  away by default), then the search text and its options.
+- Removed Recent and Newest in folder… (numbered logs still move on to the
+  next file by themselves). Their saved lists are no longer used.
 - One window instead of separate Grep and Tail modes: searches and followed
   files are tabs in one row. New search opens another search tab; searches
   share history and saved searches. The Wrap setting is shared.
