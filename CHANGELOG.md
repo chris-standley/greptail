@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grep: Saved searches menu to save the whole form under a name and fill it
+  back in later. Remembered between runs.
 - Shortcuts: Ctrl/Cmd+F goes to the Grep search box or the Tail Find box;
   F5 searches again; Esc stops a search. README lists every shortcut.
 - Grep: "Within results" narrows the table to lines that contain a text or
