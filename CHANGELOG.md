@@ -5,6 +5,9 @@
 - Tail: an "All files" tab shows new lines from every open file in the order
   they arrive, with the file name beside each line. It is remembered
   between runs.
+- Settings: text size (75% to 250%), also changed with Ctrl/Cmd + and −,
+  and remembered. Context lines moved up beside the file limits so the
+  options fit on one line at larger sizes.
 - Grep: copy or save the list of files with matches (Export menu, or
   right-click All files).
 - Tail: a Recent menu lists the last 20 files followed.

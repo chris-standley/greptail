@@ -24,8 +24,11 @@ encoding** used for files without a byte-order mark: UTF-8 by default, or a
 Windows code page (Western, Central European, Cyrillic, Greek, Turkish),
 Shift_JIS, GBK, Big5 or EUC-KR for older logs.
 
+**Text size** makes all text and controls smaller or larger (75% to 250%).
+Ctrl + and Ctrl − (Cmd on a Mac) do the same anywhere, and Ctrl 0 resets.
+
 Settings (search options, history, highlighting rules, open tail files,
-editor, encoding, window size) are saved in the user's application data folder:
+editor, encoding, text size, window size) are saved in the user's application data folder:
 `%APPDATA%\Greptail\data` on Windows and
 `~/Library/Application Support/Greptail` on macOS.
 
