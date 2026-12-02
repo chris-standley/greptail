@@ -40,6 +40,21 @@ For **portable mode**, create an empty file named `greptail.ron` next to
 in that file instead, so the app and its settings travel together, for
 example on a USB stick or a shared tools folder.
 
+## Opening files from outside
+
+Give Greptail files or a folder when it starts: files open in Tail, and a
+folder becomes the Grep folder.
+
+```
+greptail app.log other.log
+greptail D:\logs
+```
+
+On Windows that also covers **Open with > Greptail** in Explorer and dropping
+files onto `greptail.exe`. On a Mac, use `open -a Greptail --args app.log`
+from Terminal, or drop files onto the window (Finder's **Open With** isn't
+supported yet). Each of these starts a new window.
+
 ## Download
 
 To get the latest build, open **Actions > Build > Run workflow** on GitHub and
@@ -64,6 +79,10 @@ cargo run --release
 - Search one or more folders (separate them with `;`) or single files.
 - Plain text or regular expression; match case; whole word; list the lines
   that do *not* match.
+- **Only lines also containing** a second text, **and not containing** a
+  third: for example `timeout`, also containing `db01`, not containing
+  `retry`. Both texts use the same Regex, Case and Whole word settings, and
+  the second one is highlighted too.
 - File name patterns to include (`*.log;*.txt`) and to exclude, which also
   skips whole folders by name (`archive;*.gz`). Patterns ignore case.
 - Only search files larger or smaller than a size (`500KB`, `2MB`) or
@@ -110,13 +129,19 @@ for example `code -g {file}:{line}` or
 `"C:\Program Files\Notepad++\notepad++.exe" -n{line} "{file}"`.
 Without one, files open in their default app.
 
-Click a line to see it in full, wrapped, in the pane under the list; you can
-select and copy part of it there.
+Click a result to open the file around it in the viewer under the table: the
+line is marked, with the lines before and after it, and you can scroll
+through the rest of the file (up to 50,000 lines either side; files inside
+.gz and .zip too). Matches are highlighted, and you can select and copy text
+there. **Back to match** scrolls back to the line.
+
+**Wrap** (in Grep and Tail) wraps long lines instead of cutting them off.
 
 ### Tail
 
 - Follow several files at once, one tab each. Open them with **Open file…**
   or drop them onto the window; they reopen the next time Greptail starts.
+  Dropping a folder onto the window puts it in Grep's **In folder**.
 - New lines show up within a quarter of a second, and the view stays at the
   end while **Follow** is on (scroll up to read back; scroll to the end to
   resume).

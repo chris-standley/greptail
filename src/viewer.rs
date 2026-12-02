@@ -1,0 +1,374 @@
+//! The file viewer under the Grep results: the lines around the selected
+//! match, read in the background, scrollable through the rest of the file.
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use eframe::egui::{self, RichText};
+use grep_regex::RegexMatcher;
+
+use crate::grep_ui::{MATCH_BG, highlight_job};
+
+/// Lines kept either side of the match. Smaller files are kept whole.
+const WINDOW: u64 = 50_000;
+
+/// Where the lines come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    File(PathBuf),
+    /// A .gz file, read decompressed.
+    Gz(PathBuf),
+    /// A member of a .zip file.
+    Zip(PathBuf, String),
+}
+
+/// Lines read from a file, around a line of interest.
+#[derive(Debug, Default, PartialEq)]
+pub struct Loaded {
+    /// Line number of `lines[0]`.
+    pub first: u64,
+    pub lines: Vec<String>,
+    /// Lines in the whole file.
+    pub total: u64,
+}
+
+/// Reads the lines within `WINDOW` of line `around` (1-based). UTF-16 files
+/// with a byte-order mark are decoded whole.
+pub fn load(
+    source: &Source,
+    around: u64,
+    encoding: &'static encoding_rs::Encoding,
+) -> std::io::Result<Loaded> {
+    let reader: Box<dyn Read> = match source {
+        Source::File(p) => Box::new(std::fs::File::open(p)?),
+        Source::Gz(p) => Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(
+            std::fs::File::open(p)?,
+        ))),
+        Source::Zip(p, member) => {
+            let mut zip = zip::ZipArchive::new(BufReader::new(std::fs::File::open(p)?))
+                .map_err(std::io::Error::other)?;
+            let mut bytes = Vec::new();
+            zip.by_name(member)
+                .map_err(std::io::Error::other)?
+                .read_to_end(&mut bytes)?;
+            Box::new(std::io::Cursor::new(bytes))
+        }
+    };
+    read_lines(BufReader::new(reader), around, encoding)
+}
+
+fn read_lines(
+    mut reader: impl BufRead,
+    around: u64,
+    encoding: &'static encoding_rs::Encoding,
+) -> std::io::Result<Loaded> {
+    let keep = around.saturating_sub(WINDOW).max(1)..=around.saturating_add(WINDOW);
+    let head = reader.fill_buf()?;
+    let utf16 = match head {
+        [0xFF, 0xFE, ..] => Some(encoding_rs::UTF_16LE),
+        [0xFE, 0xFF, ..] => Some(encoding_rs::UTF_16BE),
+        _ => None,
+    };
+    let mut out = Loaded {
+        first: *keep.start(),
+        ..Default::default()
+    };
+    let mut push = |n: u64, text: &str| {
+        if keep.contains(&n) {
+            out.lines
+                .push(text.trim_end_matches(['\r', '\n']).to_owned());
+        }
+        out.total = n;
+    };
+    if let Some(enc) = utf16 {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        let (text, _) = enc.decode_with_bom_removal(&bytes);
+        for (i, line) in text.lines().enumerate() {
+            push(i as u64 + 1, line);
+        }
+    } else {
+        let mut buf = Vec::new();
+        let mut n = 0;
+        loop {
+            buf.clear();
+            if reader.read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+            n += 1;
+            if keep.contains(&n) {
+                let bytes = if n == 1 {
+                    buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&buf)
+                } else {
+                    &buf
+                };
+                let text = if encoding == encoding_rs::UTF_8 {
+                    String::from_utf8_lossy(bytes)
+                } else {
+                    encoding.decode_without_bom_handling(bytes).0
+                };
+                push(n, &text);
+            } else {
+                push(n, "");
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What the viewer shows: the selected match and the file around it.
+pub struct Viewer {
+    source: Source,
+    line: u64,
+    title: String,
+    state: State,
+    /// Scroll to the match on the next frame.
+    scroll: bool,
+}
+
+enum State {
+    Loading(Receiver<std::io::Result<Loaded>>),
+    Ready(Loaded),
+    Failed(String),
+}
+
+impl Viewer {
+    pub fn new(
+        source: Source,
+        line: u64,
+        title: String,
+        encoding: &str,
+        ctx: &egui::Context,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let enc = crate::encoding::for_label(encoding);
+        let ctx = ctx.clone();
+        let s = source.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(load(&s, line, enc));
+            ctx.request_repaint();
+        });
+        Self {
+            source,
+            line,
+            title,
+            state: State::Loading(rx),
+            scroll: true,
+        }
+    }
+
+    /// Whether this viewer shows `line` of `source`. Lines of the same file
+    /// that are already loaded just scroll.
+    pub fn retarget(&mut self, source: &Source, line: u64, title: String) -> bool {
+        if *source != self.source {
+            return false;
+        }
+        if let State::Ready(l) = &self.state
+            && !(l.first..l.first + l.lines.len() as u64).contains(&line)
+        {
+            return false;
+        }
+        if self.line != line {
+            self.line = line;
+            self.title = title;
+            self.scroll = true;
+        }
+        true
+    }
+
+    fn poll(&mut self) {
+        if let State::Loading(rx) = &self.state {
+            self.state = match rx.try_recv() {
+                Ok(Ok(l)) => State::Ready(l),
+                Ok(Err(e)) => State::Failed(format!("Can't read the file: {e}")),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => State::Failed("Can't read the file".into()),
+            };
+        }
+    }
+
+    /// A resizable pane at the bottom of `ui`.
+    pub fn ui(&mut self, ui: &mut egui::Ui, matcher: Option<&RegexMatcher>) {
+        self.poll();
+        egui::Panel::bottom("grep_viewer")
+            .resizable(true)
+            .default_size(220.0)
+            .min_size(60.0)
+            .show(ui, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.weak(&self.title);
+                    if let State::Ready(l) = &self.state {
+                        if let Some(text) = line_text(l, self.line)
+                            && ui.small_button("Copy line").clicked()
+                        {
+                            ui.ctx().copy_text(text.to_owned());
+                        }
+                        if ui
+                            .small_button("Back to match")
+                            .on_hover_text("Scroll back to the selected line")
+                            .clicked()
+                        {
+                            self.scroll = true;
+                        }
+                        let shown = l.lines.len() as u64;
+                        if shown < l.total {
+                            ui.weak(format!(
+                                "showing lines {}–{} of {}",
+                                l.first,
+                                l.first + shown - 1,
+                                crate::grep_ui::fmt_count(l.total)
+                            ));
+                        }
+                    }
+                });
+                match &self.state {
+                    State::Loading(_) => {
+                        ui.weak("Loading…");
+                        ui.allocate_space(ui.available_size());
+                    }
+                    State::Failed(e) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                        ui.allocate_space(ui.available_size());
+                    }
+                    State::Ready(l) => {
+                        let scroll = std::mem::take(&mut self.scroll);
+                        lines_ui(ui, l, self.line, matcher, scroll);
+                    }
+                }
+            });
+    }
+}
+
+fn line_text(l: &Loaded, line: u64) -> Option<&str> {
+    let i = line.checked_sub(l.first)?;
+    l.lines.get(usize::try_from(i).ok()?).map(String::as_str)
+}
+
+fn lines_ui(
+    ui: &mut egui::Ui,
+    l: &Loaded,
+    target: u64,
+    matcher: Option<&RegexMatcher>,
+    scroll: bool,
+) {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let spacing = 2.0;
+    let digits = (l.first + l.lines.len() as u64).to_string().len();
+    let text_color = ui.visuals().text_color();
+    let weak = ui.visuals().weak_text_color();
+    let selected_bg = ui.visuals().selection.bg_fill;
+    let mut area = egui::ScrollArea::both().auto_shrink(false);
+    if scroll && let Some(i) = target.checked_sub(l.first) {
+        // Put the match about a third of the way down.
+        let above = (ui.available_height() / 3.0).max(0.0);
+        let y = i as f32 * (row_height + spacing) - above;
+        area = area.vertical_scroll_offset(y.max(0.0));
+    }
+    area.show_rows(ui, row_height, l.lines.len(), |ui, range| {
+        for i in range {
+            let n = l.first + i as u64;
+            let text = &l.lines[i];
+            ui.horizontal(|ui| {
+                let is_target = n == target;
+                if is_target {
+                    let rect = egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        egui::vec2(ui.available_width().max(ui.clip_rect().width()), row_height),
+                    );
+                    ui.painter()
+                        .rect_filled(rect.expand2(egui::vec2(2.0, 1.0)), 0.0, selected_bg);
+                }
+                ui.label(
+                    RichText::new(format!("{n:>digits$}"))
+                        .font(font.clone())
+                        .color(if is_target { text_color } else { weak }),
+                );
+                let ranges = matcher
+                    .map(|m| crate::search::match_ranges(m, text))
+                    .unwrap_or_default();
+                let job = highlight_job(text, &ranges, font.clone(), text_color, MATCH_BG);
+                ui.add(egui::Label::new(job).extend().selectable(true));
+            });
+        }
+    });
+}
+
+/// The viewer source for a result in `path`, shown as `shown`.
+pub fn source_for(path: &Path, shown: &Path) -> Source {
+    if let Ok(member) = shown.strip_prefix(path)
+        && !member.as_os_str().is_empty()
+    {
+        let member = member.to_string_lossy().replace('\\', "/");
+        return Source::Zip(path.to_owned(), member);
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
+    {
+        Source::Gz(path.to_owned())
+    } else {
+        Source::File(path.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(n: u64) -> String {
+        (1..=n).map(|i| format!("line {i}\n")).collect()
+    }
+
+    #[test]
+    fn small_files_are_read_whole() {
+        let l = read_lines(lines(5).as_bytes(), 3, encoding_rs::UTF_8).unwrap();
+        assert_eq!(l.first, 1);
+        assert_eq!(l.total, 5);
+        assert_eq!(l.lines.len(), 5);
+        assert_eq!(line_text(&l, 3), Some("line 3"));
+    }
+
+    #[test]
+    fn big_files_keep_a_window_around_the_line() {
+        let text = lines(WINDOW * 3);
+        let l = read_lines(text.as_bytes(), WINDOW * 2, encoding_rs::UTF_8).unwrap();
+        assert_eq!(l.first, WINDOW);
+        assert_eq!(l.total, WINDOW * 3);
+        assert_eq!(l.lines.len() as u64, WINDOW * 2 + 1);
+        assert_eq!(
+            line_text(&l, WINDOW * 2).unwrap(),
+            format!("line {}", WINDOW * 2)
+        );
+    }
+
+    #[test]
+    fn crlf_bom_and_utf16() {
+        let l = read_lines(&b"\xEF\xBB\xBFone\r\ntwo"[..], 1, encoding_rs::UTF_8).unwrap();
+        assert_eq!(l.lines, ["one", "two"]);
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in "a\r\nb\n".encode_utf16() {
+            utf16.extend(u.to_le_bytes());
+        }
+        let l = read_lines(&utf16[..], 1, encoding_rs::UTF_8).unwrap();
+        assert_eq!(l.lines, ["a", "b"]);
+        let l = read_lines(&b"caf\xE9\n"[..], 1, encoding_rs::WINDOWS_1252).unwrap();
+        assert_eq!(l.lines, ["café"]);
+    }
+
+    #[test]
+    fn sources() {
+        let p = Path::new("/logs/a.zip");
+        assert_eq!(
+            source_for(p, &p.join("dir/b.log")),
+            Source::Zip(p.into(), "dir/b.log".into())
+        );
+        assert_eq!(
+            source_for(Path::new("/x.log.gz"), Path::new("/x.log.gz")),
+            Source::Gz("/x.log.gz".into())
+        );
+    }
+}

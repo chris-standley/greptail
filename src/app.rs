@@ -22,6 +22,8 @@ const EDITOR_KEY: &str = "editor_command";
 const ENCODING_KEY: &str = "encoding";
 const ZOOM_KEY: &str = "zoom";
 const SOUND_KEY: &str = "alert_sound";
+const GREP_WRAP_KEY: &str = "grep_wrap";
+const TAIL_WRAP_KEY: &str = "tail_wrap";
 
 /// Text size steps offered in Settings, as zoom factors.
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
@@ -54,7 +56,9 @@ pub struct GreptailApp {
 }
 
 impl GreptailApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    /// `paths` come from the command line: files open in Tail, a folder
+    /// becomes the Grep folder.
+    pub fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
         let storage = cc.storage;
         let opts = storage
             .and_then(|s| eframe::get_value::<SearchOptions>(s, GREP_OPTIONS_KEY))
@@ -76,6 +80,9 @@ impl GreptailApp {
             .unwrap_or_default();
         let mut tail = TailView::default();
         tail.encoding.clone_from(&encoding);
+        tail.wrap = storage
+            .and_then(|s| eframe::get_value(s, TAIL_WRAP_KEY))
+            .unwrap_or(false);
         tail.recent = storage
             .and_then(|s| eframe::get_value(s, TAIL_RECENT_KEY))
             .unwrap_or_default();
@@ -109,7 +116,7 @@ impl GreptailApp {
         let sound: String = storage
             .and_then(|s| eframe::get_value(s, SOUND_KEY))
             .unwrap_or_default();
-        Self {
+        let mut app = Self {
             mode,
             editor,
             zoom,
@@ -121,6 +128,9 @@ impl GreptailApp {
                 grep.file_sort = storage
                     .and_then(|s| eframe::get_value(s, GREP_FILE_SORT_KEY))
                     .unwrap_or_default();
+                grep.wrap = storage
+                    .and_then(|s| eframe::get_value(s, GREP_WRAP_KEY))
+                    .unwrap_or(false);
                 grep.saved = storage
                     .and_then(|s| eframe::get_value(s, GREP_SAVED_KEY))
                     .unwrap_or_default();
@@ -129,8 +139,37 @@ impl GreptailApp {
             encoding,
             tail,
             highlighting: Highlighting::new(rules),
+        };
+        app.open_paths(paths, &cc.egui_ctx);
+        app
+    }
+
+    /// Opens files in Tail; a folder (the last one given) becomes the Grep
+    /// folder and shows Grep.
+    fn open_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        let mut folder = None;
+        for path in paths {
+            if path.is_dir() {
+                folder = Some(path);
+            } else {
+                self.tail.open(path, ctx);
+                self.mode = Mode::Tail;
+            }
+        }
+        if let Some(dir) = folder {
+            self.grep.opts.folders = dir.display().to_string();
+            self.mode = Mode::Grep;
         }
     }
+}
+
+/// File and folder paths given on the command line, made absolute. Options
+/// (anything starting with `-`, such as macOS's `-psn_...`) are skipped.
+pub fn paths_from_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
+    args.filter(|a| !a.to_string_lossy().starts_with('-'))
+        .map(PathBuf::from)
+        .map(|p| std::path::absolute(&p).unwrap_or(p))
+        .collect()
 }
 
 impl eframe::App for GreptailApp {
@@ -144,10 +183,7 @@ impl eframe::App for GreptailApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.mode = Mode::Tail;
-            for path in dropped {
-                self.tail.open(path, ui.ctx());
-            }
+            self.open_paths(dropped, ui.ctx());
         }
 
         self.tail.poll(&self.highlighting, self.mode == Mode::Tail);
@@ -202,6 +238,8 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, ENCODING_KEY, &self.encoding);
         eframe::set_value(storage, ZOOM_KEY, &self.zoom);
         eframe::set_value(storage, SOUND_KEY, &self.sound);
+        eframe::set_value(storage, GREP_WRAP_KEY, &self.grep.wrap);
+        eframe::set_value(storage, TAIL_WRAP_KEY, &self.tail.wrap);
     }
 }
 
@@ -325,5 +363,20 @@ impl GreptailApp {
                     });
             });
         self.settings_open = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_become_absolute_paths_without_options() {
+        let args = ["-psn_0_123", "app.log", "/var/log"].map(std::ffi::OsString::from);
+        let paths = paths_from_args(args.into_iter());
+        assert_eq!(paths.len(), 2);
+        assert!(paths[0].is_absolute());
+        assert!(paths[0].ends_with("app.log"));
+        assert!(paths[1].is_absolute() && paths[1].ends_with("var/log"));
     }
 }

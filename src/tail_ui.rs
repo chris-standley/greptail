@@ -309,6 +309,9 @@ impl Drop for Tab {
 #[derive(Default)]
 pub struct TailView {
     tabs: Vec<Tab>,
+    /// Wrap long lines.
+    pub wrap: bool,
+    wrap_state: crate::wrap::Wrap,
     active: usize,
     /// Encoding label for files without a byte-order mark, from Settings.
     pub encoding: String,
@@ -687,8 +690,12 @@ impl TailView {
             {
                 self.open_merged();
             }
-            if let Some(tab) = self.tabs.get_mut(self.active) {
+            if !self.tabs.is_empty() {
                 ui.separator();
+                ui.checkbox(&mut self.wrap, "Wrap")
+                    .on_hover_text("Wrap long lines instead of cutting them off");
+            }
+            if let Some(tab) = self.tabs.get_mut(self.active) {
                 ui.checkbox(&mut tab.follow, "Follow")
                     .on_hover_text("Keep the newest lines in view");
                 if !tab.is_merged() {
@@ -911,6 +918,10 @@ impl TailView {
 
     fn table_ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
         let find = self.find_matcher().cloned();
+        let wrap = self.wrap;
+        let columns = self.wrap_state.columns(ui);
+        let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let wrap_state = &mut self.wrap_state;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -940,7 +951,11 @@ impl TailView {
             .resizable(true)
             .stick_to_bottom(tab.follow)
             .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .cell_layout(egui::Layout::left_to_right(if wrap {
+                egui::Align::Min
+            } else {
+                egui::Align::Center
+            }))
             .column(Column::initial(70.0).at_least(40.0));
         if merged {
             table = table.column(Column::initial(140.0).at_least(40.0).clip(true));
@@ -961,7 +976,14 @@ impl TailView {
                 });
             })
             .body(|body| {
-                body.rows(row_height, tab.lines.len(), |mut row| {
+                let lines = &tab.lines;
+                let heights = (0..lines.len()).map(|i| match lines.get(i) {
+                    Some((_, text)) if wrap => {
+                        crate::wrap::lines_for(text, columns) as f32 * line_height + 4.0
+                    }
+                    _ => row_height,
+                });
+                body.heterogeneous_rows(heights, |mut row| {
                     let Some((number, text)) = tab.lines.get(row.index()) else {
                         return;
                     };
@@ -987,9 +1009,16 @@ impl TailView {
                     };
                     row.col(|ui| {
                         paint(ui);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(line.to_string()).color(color));
-                        });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(if wrap {
+                                egui::Align::Min
+                            } else {
+                                egui::Align::Center
+                            }),
+                            |ui| {
+                                ui.label(RichText::new(line.to_string()).color(color));
+                            },
+                        );
                     });
                     if merged {
                         row.col(|ui| {
@@ -1012,8 +1041,14 @@ impl TailView {
                             .as_ref()
                             .map(|m| search::match_ranges(m, text))
                             .unwrap_or_default();
-                        let job = highlight_job(text, &ranges, mono.clone(), color, MATCH_BG);
-                        ui.add(egui::Label::new(job).truncate().selectable(false));
+                        let mut job = highlight_job(text, &ranges, mono.clone(), color, MATCH_BG);
+                        wrap_state.measure(ui);
+                        if wrap {
+                            crate::wrap::wrap_job(&mut job, ui);
+                            ui.add(egui::Label::new(job).wrap().selectable(false));
+                        } else {
+                            ui.add(egui::Label::new(job).truncate().selectable(false));
+                        }
                     });
                     let resp = row.response();
                     if resp.clicked() || resp.secondary_clicked() {

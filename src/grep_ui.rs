@@ -18,6 +18,7 @@ use crate::rules_ui::Highlighting;
 use crate::search::{self, LineMatch, Progress, SearchEvent, SearchOptions, SearchSummary};
 use crate::system;
 use crate::tail_buffer::is_match;
+use crate::viewer::{self, Viewer};
 
 /// Recently used values, newest first.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -152,6 +153,9 @@ struct Running {
 #[derive(Default)]
 pub struct GrepView {
     pub opts: SearchOptions,
+    /// Wrap long lines in the results table.
+    pub wrap: bool,
+    wrap_state: crate::wrap::Wrap,
     pub history: History,
     pub saved: Vec<SavedSearch>,
     /// Name typed in the Saved searches menu.
@@ -185,6 +189,10 @@ pub struct GrepView {
     pub follow_request: Option<PathBuf>,
     /// Index into `rows`.
     selected: Option<usize>,
+    /// The file around the selected result.
+    viewer: Option<Viewer>,
+    /// Highlights matches of the last search in the viewer.
+    view_matcher: Option<RegexMatcher>,
     scroll_to_selected: bool,
     running: Option<Running>,
     last: Option<(SearchSummary, u64)>,
@@ -220,6 +228,8 @@ impl GrepView {
         self.last = None;
         self.generation += 1;
         self.without = self.opts.files_without_match;
+        self.viewer = None;
+        self.view_matcher = search::build_highlighter(&self.opts).ok();
 
         let (tx, rx) = mpsc::channel();
         let progress = Arc::new(Progress::default());
@@ -383,16 +393,7 @@ impl GrepView {
 
         egui::Panel::top("grep_form").show(ui, |ui| self.form_ui(ui));
         egui::Panel::bottom("grep_status").show(ui, |ui| self.status_ui(ui));
-        if let Some(r) = self.selected.and_then(|i| self.rows.get(i)) {
-            let shown = &self.files[r.file].shown;
-            line_detail(
-                ui,
-                "grep_detail",
-                &format!("{} : line {}", shown.display(), r.line.line_number),
-                &r.line.text,
-                &r.line.ranges,
-            );
-        }
+        self.viewer_ui(ui);
         egui::Panel::left("grep_files")
             .resizable(true)
             .default_size(260.0)
@@ -405,6 +406,28 @@ impl GrepView {
 
         if self.show_errors {
             self.errors_window(&ctx);
+        }
+    }
+
+    /// The file around the selected result, in a pane under the table.
+    fn viewer_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.selected.and_then(|i| self.rows.get(i)) else {
+            self.viewer = None;
+            return;
+        };
+        let f = &self.files[r.file];
+        let source = viewer::source_for(&f.path, &f.shown);
+        let line = r.line.line_number;
+        let title = format!("{} : line {line}", f.shown.display());
+        let reuse = self
+            .viewer
+            .as_mut()
+            .is_some_and(|v| v.retarget(&source, line, title.clone()));
+        if !reuse {
+            self.viewer = Some(Viewer::new(source, line, title, &self.encoding, ui.ctx()));
+        }
+        if let Some(v) = &mut self.viewer {
+            v.ui(ui, self.view_matcher.as_ref());
         }
     }
 
@@ -484,6 +507,38 @@ impl GrepView {
                             .on_hover_text("Search (Enter in a field, or F5)")
                             .clicked();
                     }
+                });
+                ui.end_row();
+
+                ui.label("Only lines:");
+                ui.horizontal(|ui| {
+                    let w = ((ui.available_width() - 270.0) / 2.0).max(80.0);
+                    let mut term = |ui: &mut egui::Ui, text: &mut String, hint: &str, tip: &str| {
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(text)
+                                    .desired_width(w)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text(hint),
+                            )
+                            .on_hover_text(tip);
+                        submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    };
+                    ui.label("also containing");
+                    term(
+                        ui,
+                        &mut self.opts.also,
+                        "Optional second text",
+                        "Only show lines that contain this as well (same Regex, Case and \
+                         Whole word settings)",
+                    );
+                    ui.label("and not containing");
+                    term(
+                        ui,
+                        &mut self.opts.not,
+                        "Optional text to leave out",
+                        "Leave out lines that contain this",
+                    );
                 });
                 ui.end_row();
 
@@ -867,6 +922,8 @@ impl GrepView {
             if ui.button("Highlighting…").clicked() {
                 highlighting.editor_open = true;
             }
+            ui.checkbox(&mut self.wrap, "Wrap")
+                .on_hover_text("Wrap long lines instead of cutting them off");
             ui.separator();
             ui.label("Within results:");
             let mut edit = egui::TextEdit::singleline(&mut self.refine.pattern)
@@ -1001,11 +1058,18 @@ impl GrepView {
         let text_color = ui.visuals().text_color();
         let weak_color = ui.visuals().weak_text_color();
 
+        let wrap = self.wrap;
+        let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let columns = self.wrap_state.columns(ui);
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
             .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .cell_layout(egui::Layout::left_to_right(if wrap {
+                egui::Align::Min
+            } else {
+                egui::Align::Center
+            }))
             .column(Column::initial(180.0).at_least(60.0).clip(true))
             .column(Column::initial(70.0).at_least(40.0))
             .column(Column::remainder().clip(true));
@@ -1033,7 +1097,17 @@ impl GrepView {
                 });
             })
             .body(|body| {
-                body.rows(row_height, self.shown.len(), |mut row| {
+                let rows = &self.rows;
+                let heights = self.shown.iter().map(|&i| {
+                    if wrap {
+                        crate::wrap::lines_for(&rows[i].line.text, columns) as f32 * line_height
+                            + 4.0
+                    } else {
+                        row_height
+                    }
+                });
+                let wrap_state = &mut self.wrap_state;
+                body.heterogeneous_rows(heights, |mut row| {
                     let idx = self.shown[row.index()];
                     let r = &self.rows[idx];
                     let path = &self.files[r.file].path;
@@ -1058,16 +1132,29 @@ impl GrepView {
                     });
                     row.col(|ui| {
                         paint_style(ui, style);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(r.line.line_number.to_string()).color(text_color),
-                            );
-                        });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(if wrap {
+                                egui::Align::Min
+                            } else {
+                                egui::Align::Center
+                            }),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(r.line.line_number.to_string()).color(text_color),
+                                );
+                            },
+                        );
                     });
                     row.col(|ui| {
                         paint_style(ui, style);
-                        let job = highlighted(&r.line, mono.clone(), text_color, highlight_bg);
-                        ui.add(egui::Label::new(job).truncate().selectable(false));
+                        let mut job = highlighted(&r.line, mono.clone(), text_color, highlight_bg);
+                        wrap_state.measure(ui);
+                        if wrap {
+                            crate::wrap::wrap_job(&mut job, ui);
+                            ui.add(egui::Label::new(job).wrap().selectable(false));
+                        } else {
+                            ui.add(egui::Label::new(job).truncate().selectable(false));
+                        }
                     });
                     let resp = row.response();
                     if resp.clicked() || resp.secondary_clicked() {
