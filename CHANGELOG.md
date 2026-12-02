@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grep: List files without a match shows the text files that don't contain
+  the text, instead of matching lines.
 - Grep: sort the file list by name, most matches, or newest first.
   Remembered between runs.
 - Grep: Saved searches menu to save the whole form under a name and fill it

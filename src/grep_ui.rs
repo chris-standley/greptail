@@ -179,6 +179,8 @@ pub struct GrepView {
     shown_checked: usize,
     /// Bumped whenever `rows` is replaced or reordered.
     generation: u64,
+    /// The last search listed files without a match rather than lines.
+    without: bool,
     /// Index into `rows`.
     selected: Option<usize>,
     scroll_to_selected: bool,
@@ -215,6 +217,7 @@ impl GrepView {
         self.selected = None;
         self.last = None;
         self.generation += 1;
+        self.without = self.opts.files_without_match;
 
         let (tx, rx) = mpsc::channel();
         let progress = Arc::new(Progress::default());
@@ -574,8 +577,17 @@ impl GrepView {
                     );
                     ui.separator();
                     ui.label("Context lines:");
-                    ui.add(egui::DragValue::new(&mut self.opts.context_lines).range(0..=20))
-                        .on_hover_text("Also show this many lines before and after each match");
+                    ui.add_enabled(
+                        !self.opts.files_without_match,
+                        egui::DragValue::new(&mut self.opts.context_lines).range(0..=20),
+                    )
+                    .on_hover_text("Also show this many lines before and after each match");
+                    ui.separator();
+                    ui.checkbox(&mut self.opts.files_without_match, "List files without a match")
+                        .on_hover_text(
+                            "Instead of matching lines, list the text files that don't \
+                             contain the text at all",
+                        );
                 });
                 ui.end_row();
 
@@ -683,7 +695,28 @@ impl GrepView {
         ui.horizontal(|ui| {
             let lines = self.matches;
             let files = self.files.len();
-            if let Some(r) = &self.running {
+            if self.without {
+                let searched = match (&self.running, &self.last) {
+                    (Some(r), _) => r.progress.files_searched.load(Ordering::Relaxed),
+                    (None, Some((_, n))) => *n,
+                    (None, None) => 0,
+                };
+                if self.running.is_some() {
+                    ui.spinner();
+                }
+                let mut text = format!(
+                    "{} files without a match ({} files searched)",
+                    fmt_count(files as u64),
+                    fmt_count(searched)
+                );
+                if let Some((summary, _)) = &self.last {
+                    text.push_str(&format!(" in {:.2} s", summary.elapsed.as_secs_f32()));
+                    if summary.cancelled {
+                        text.push_str(" (stopped)");
+                    }
+                }
+                ui.label(text);
+            } else if let Some(r) = &self.running {
                 ui.spinner();
                 ui.label(format!(
                     "Searching… {} files searched, {} matching lines in {} files, {:.1} s",
@@ -750,7 +783,11 @@ impl GrepView {
         let roots: Vec<PathBuf> = search::split_list(&self.opts.folders)
             .map(PathBuf::from)
             .collect();
-        let all_label = format!("All files ({})", fmt_count(self.matches as u64));
+        let all_label = if self.without {
+            format!("All files ({})", fmt_count(self.files.len() as u64))
+        } else {
+            format!("All files ({})", fmt_count(self.matches as u64))
+        };
         let r = ui.selectable_label(self.file_filter.is_none(), all_label);
         if r.clicked() {
             self.file_filter = None;
@@ -767,7 +804,11 @@ impl GrepView {
                 for i in range {
                     let i = self.file_order[i];
                     let f = &self.files[i];
-                    let text = format!("{} ({})", display_path(&f.shown, &roots), f.matches);
+                    let text = if self.without {
+                        display_path(&f.shown, &roots)
+                    } else {
+                        format!("{} ({})", display_path(&f.shown, &roots), f.matches)
+                    };
                     let r = ui
                         .add(egui::Button::selectable(self.file_filter == Some(i), text).truncate())
                         .on_hover_text(f.shown.display().to_string());
@@ -782,21 +823,26 @@ impl GrepView {
 
     fn toolbar_ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
         ui.horizontal(|ui| {
-            let can_export = !self.shown.is_empty() && self.running.is_none();
+            let has_lines = !self.shown.is_empty();
+            let can_export = (has_lines || !self.files.is_empty()) && self.running.is_none();
             ui.add_enabled_ui(can_export, |ui| {
                 ui.menu_button("Export", |ui| {
                     let mut chosen = None;
-                    if ui.button("Save as text (file:line:text)…").clicked() {
+                    let line_button = |ui: &mut egui::Ui, label: &str| {
+                        ui.add_enabled(has_lines, egui::Button::new(label))
+                            .clicked()
+                    };
+                    if line_button(ui, "Save as text (file:line:text)…") {
                         chosen = Some(export::Format::Text);
                     }
-                    if ui.button("Save as CSV…").clicked() {
+                    if line_button(ui, "Save as CSV…") {
                         chosen = Some(export::Format::Csv);
                     }
-                    if ui.button("Save matching lines only…").clicked() {
+                    if line_button(ui, "Save matching lines only…") {
                         chosen = Some(export::Format::LinesOnly);
                     }
                     ui.separator();
-                    if ui.button("Copy to clipboard (file:line:text)").clicked() {
+                    if line_button(ui, "Copy to clipboard (file:line:text)") {
                         let mut out = Vec::new();
                         let _ = export::write(&mut out, export::Format::Text, self.export_rows());
                         ui.ctx()
@@ -925,6 +971,11 @@ impl GrepView {
                     } else {
                         "No results match Within results"
                     }
+                } else if self.without && !self.files.is_empty() {
+                    "These files don't contain the text. They are listed on the left; use \
+                     Export to copy or save the list."
+                } else if self.without && self.last.is_some() {
+                    "Every file searched contains the text"
                 } else if self.running.is_some() {
                     "Searching…"
                 } else if self.last.is_some() {
