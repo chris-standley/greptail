@@ -116,6 +116,9 @@ select and copy part of it there.
   interleaves new lines from every open file as they arrive, with a File
   column. Filter, Find, highlighting and double-click work there too.
 - **Recent** lists the last 20 files you followed.
+- **Newest in folder…** follows the most recently changed file in a folder
+  whose name matches a pattern (e.g. `app-*.log`), and moves to a newer one
+  when it appears: for logs that start a new file each day or on rotation.
 - **Line** (Ctrl+G) jumps to a line number.
 - **Find** jumps to the next/previous matching line (Enter or F3, with Shift
   to go back) and highlights the matches. Finding turns Follow off so the

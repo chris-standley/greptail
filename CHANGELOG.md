@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tail: Newest in folder… follows the newest file matching a pattern in a
+  folder and moves to a newer one when it appears (checked every 2 s).
+  Remembered between runs.
 - Grep: Saved searches menu to save the whole form under a name and fill it
   back in later. Remembered between runs.
 - Shortcuts: Ctrl/Cmd+F goes to the Grep search box or the Tail Find box;
