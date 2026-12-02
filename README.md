@@ -171,10 +171,16 @@ Bug reports and pull requests are welcome. Please run `cargo test` and
 
 ## License
 
-Greptail is source-available under the MIT license with the
-[Commons Clause](https://commonsclause.com/) condition (see [LICENSE](LICENSE)).
-You can use it for free, including at work, and read, change and share the
-code. You may not sell it, or sell a product or service whose value comes
-mainly from it.
+Greptail is source-available under the
+[GNU GPL version 3](COPYING) with the
+[Commons Clause](https://commonsclause.com/) condition added (see
+[LICENSE](LICENSE)). In plain words:
+
+- **Use it for free**, at home or at work, including in a business.
+- **Change it** as you like.
+- **Share your changes:** if you give a changed version to anyone else, you
+  must give them its full source code under the same license.
+- **Don't sell it:** you may not sell Greptail, or a product or service
+  whose value comes mainly from it.
 
 Contributions are accepted under the same license.
