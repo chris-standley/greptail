@@ -33,4 +33,20 @@ cargo run --release
 
 ## Features
 
-The feature list grows as each feature is finished; see `CHANGELOG.md`.
+### Grep
+
+- Search one or more folders (separate them with `;`) or single files.
+- Plain text or regular expression; match case; whole word; list the lines
+  that do *not* match.
+- File name patterns to include (`*.log;*.txt`) and to exclude, which also
+  skips whole folders by name (`archive;*.gz`). Patterns ignore case.
+- Searches every file, including hidden and git-ignored ones, using all CPU
+  cores. Binary files are skipped. UTF-16 files with a byte-order mark are
+  decoded.
+- Matches are highlighted. The file list shows each file's match count; click
+  a file to show only its lines.
+- Right-click a line to copy it or its path, open the file, or show it in
+  Finder/Explorer.
+- At most 1,000,000 matching lines are kept per search.
+
+More features are listed in `CHANGELOG.md` as they are finished.

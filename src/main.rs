@@ -2,6 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod grep_ui;
+mod search;
+mod system;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
