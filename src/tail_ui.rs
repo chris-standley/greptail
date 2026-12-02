@@ -10,7 +10,7 @@ use egui_extras::{Column, TableBuilder};
 
 use grep_regex::RegexMatcher;
 
-use crate::grep_ui::{MATCH_BG, file_menu, fmt_count, highlight_job};
+use crate::grep_ui::{MATCH_BG, file_menu, fmt_count, highlight_job, line_detail};
 use crate::rules_ui::Highlighting;
 use crate::search::{self, SearchOptions};
 use crate::sound;
@@ -180,6 +180,25 @@ impl TailView {
     pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
         egui::Panel::top("tail_toolbar").show(ui, |ui| self.toolbar_ui(ui, highlighting));
         egui::Panel::bottom("tail_status").show(ui, |ui| self.status_ui(ui));
+        let find = self.find_matcher().cloned();
+        if let Some(tab) = self.tabs.get(self.active)
+            && let Some((n, text)) = tab
+                .selected
+                .and_then(|n| tab.lines.position(n))
+                .and_then(|p| tab.lines.get(p))
+        {
+            let ranges = find
+                .as_ref()
+                .map(|m| search::match_ranges(m, text))
+                .unwrap_or_default();
+            line_detail(
+                ui,
+                "tail_detail",
+                &format!("{} : line {n}", tab.name()),
+                text,
+                &ranges,
+            );
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if self.tabs.is_empty() {
                 ui.centered_and_justified(|ui| {

@@ -17,6 +17,18 @@ redistributable. Copy it to a server or a USB stick and run it.
   right-click it and choose **Open**, or run
   `xattr -dr com.apple.quarantine Greptail.app`.
 
+## Settings and portable mode
+
+Settings (search options, history, highlighting rules, open tail files,
+window size) are saved in the user's application data folder:
+`%APPDATA%\Greptail\data` on Windows and
+`~/Library/Application Support/Greptail` on macOS.
+
+For **portable mode**, create an empty file named `greptail.ron` next to
+`greptail.exe` (or next to `Greptail.app`). Greptail then keeps its settings
+in that file instead, so the app and its settings travel together, for
+example on a USB stick or a shared tools folder.
+
 ## Download
 
 Every push to `main` and every pull request builds both platforms in GitHub
@@ -62,6 +74,9 @@ cargo run --release
   Lines longer than 4 KB are cut.
 - At most 1,000,000 matching lines are kept per search.
 
+Click a line to see it in full, wrapped, in the pane under the list; you can
+select and copy part of it there.
+
 ### Tail
 
 - Follow several files at once, one tab each. Open them with **Open file…**
@@ -81,7 +96,5 @@ cargo run --release
 - The same highlighting rules as Grep. Tick **Alert** on a rule to beep when
   a new line matches. A tab with an alert you haven't seen turns red; a tab
   with new lines turns bold. **Mute alerts** silences one file.
-
-Settings are saved in the user's application data folder.
 
 More features are listed in `CHANGELOG.md` as they are finished.
