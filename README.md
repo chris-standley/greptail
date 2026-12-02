@@ -121,4 +121,20 @@ select and copy part of it there.
   a new line matches. A tab with an alert you haven't seen turns red; a tab
   with new lines turns bold. **Mute alerts** silences one file.
 
+### Keyboard
+
+Ctrl on Windows, Cmd on a Mac.
+
+| Keys | Grep | Tail |
+| --- | --- | --- |
+| Ctrl+F | Go to the search box | Go to the Find box |
+| Enter / F5 | Search | Find next (Enter in Find) |
+| Esc | Stop the search | |
+| F3, Shift+F3 | | Next / previous match |
+| Ctrl+G | | Go to line |
+| ↑ ↓ | Move the selection | |
+| Ctrl+C | Copy the selected line | Copy the selected line |
+| Ctrl + / − / 0 | Text size | Text size |
+| Double-click | Open in editor at the line | Open in editor at the line |
+
 More features are listed in `CHANGELOG.md` as they are finished.

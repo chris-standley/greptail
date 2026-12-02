@@ -452,6 +452,9 @@ impl TailView {
             if r.changed() {
                 self.find_status = None;
             }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                r.request_focus();
+            }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 find = Some(!ui.input(|i| i.modifiers.shift));
                 r.request_focus();
