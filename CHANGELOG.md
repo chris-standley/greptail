@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Grep: only search files larger or smaller than a size, or modified within
+  a time (e.g. 12h, 7d).
+- Grep: the last 20 search texts, folders and file name patterns are kept in
+  ▾ menus beside their fields.
 - Tail: follow several files at once in tabs, opened with Open file… or by
   dropping files on the window. New lines appear within a quarter second and
   the view follows the end. Handles truncated and replaced (rotated) files,
