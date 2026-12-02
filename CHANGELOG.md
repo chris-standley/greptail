@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grep and Tail: the selected line is shown in full, wrapped, in a
+  resizable pane under the list, where it can be read and partly copied.
 - Grep: optionally search inside .gz and .zip files. File name patterns
   apply to what's inside (app.log.gz counts as app.log; each file in a .zip
   is matched by its own name).

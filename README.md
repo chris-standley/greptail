@@ -62,6 +62,9 @@ cargo run --release
   Lines longer than 4 KB are cut.
 - At most 1,000,000 matching lines are kept per search.
 
+Click a line to see it in full, wrapped, in the pane under the list; you can
+select and copy part of it there.
+
 ### Tail
 
 - Follow several files at once, one tab each. Open them with **Open file…**

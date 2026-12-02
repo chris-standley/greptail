@@ -230,6 +230,16 @@ impl GrepView {
 
         egui::Panel::top("grep_form").show(ui, |ui| self.form_ui(ui));
         egui::Panel::bottom("grep_status").show(ui, |ui| self.status_ui(ui));
+        if let Some(r) = self.selected.and_then(|i| self.rows.get(i)) {
+            let shown = &self.files[r.file].shown;
+            line_detail(
+                ui,
+                "grep_detail",
+                &format!("{} : line {}", shown.display(), r.line.line_number),
+                &r.line.text,
+                &r.line.ranges,
+            );
+        }
         egui::Panel::left("grep_files")
             .resizable(true)
             .default_size(260.0)
@@ -790,6 +800,39 @@ pub fn highlight_job(
     }
     job.append(&text[pos..], 0.0, plain);
     job
+}
+
+/// A resizable pane under the results that shows the whole selected line,
+/// wrapped, so long lines can be read and part of them copied.
+pub fn line_detail(
+    ui: &mut egui::Ui,
+    id: &str,
+    title: &str,
+    text: &str,
+    ranges: &[(usize, usize)],
+) {
+    egui::Panel::bottom(id)
+        .resizable(true)
+        .default_size(90.0)
+        .min_size(50.0)
+        .show(ui, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.weak(title);
+                if ui.small_button("Copy").clicked() {
+                    ui.ctx().copy_text(text.to_owned());
+                }
+            });
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let font = egui::TextStyle::Monospace.resolve(ui.style());
+                    let mut job =
+                        highlight_job(text, ranges, font, ui.visuals().text_color(), MATCH_BG);
+                    job.wrap.max_width = ui.available_width();
+                    ui.add(egui::Label::new(job).wrap().selectable(true));
+                });
+        });
 }
 
 /// Background colour of highlighted matches.
