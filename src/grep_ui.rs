@@ -519,7 +519,7 @@ impl GrepView {
                     if r.clicked() {
                         self.file_filter = Some(i);
                     }
-                    r.context_menu(|ui| file_menu(ui, &f.path));
+                    r.context_menu(|ui| file_menu(ui, &f.path, None));
                 }
             },
         );
@@ -704,11 +704,16 @@ impl GrepView {
                     if resp.clicked() || resp.secondary_clicked() {
                         clicked = Some(idx);
                     }
+                    if resp.double_clicked() && shown == path {
+                        system::open_at_line(&resp.ctx, path, r.line.line_number);
+                    }
                     resp.context_menu(|ui| {
                         if ui.button("Copy line").clicked() {
                             ui.ctx().copy_text(r.line.text.clone());
                         }
-                        file_menu(ui, path);
+                        // Lines inside archives can't be opened at a line.
+                        let line = (shown == path).then_some(r.line.line_number);
+                        file_menu(ui, path, line);
                     });
                 });
             });
@@ -748,9 +753,17 @@ fn paint_style(ui: &egui::Ui, style: Option<Style>) {
     }
 }
 
-pub fn file_menu(ui: &mut egui::Ui, path: &Path) {
+pub fn file_menu(ui: &mut egui::Ui, path: &Path, line: Option<u64>) {
     if ui.button("Copy file path").clicked() {
         ui.ctx().copy_text(path.display().to_string());
+    }
+    if let Some(line) = line
+        && system::editor_configured()
+        && ui
+            .button(format!("Open in editor at line {line}"))
+            .clicked()
+    {
+        system::open_at_line(ui.ctx(), path, line);
     }
     if ui.button("Open file").clicked() {
         system::open(path);

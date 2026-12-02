@@ -13,6 +13,7 @@ const GREP_HISTORY_KEY: &str = "grep_history";
 const RULES_KEY: &str = "highlight_rules";
 const TAIL_FILES_KEY: &str = "tail_files";
 const MODE_KEY: &str = "mode";
+const EDITOR_KEY: &str = "editor_command";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Mode {
@@ -22,6 +23,9 @@ enum Mode {
 
 pub struct GreptailApp {
     mode: Mode,
+    /// Command that opens a file at a line, e.g. `code -g {file}:{line}`.
+    editor: String,
+    settings_open: bool,
     grep: GrepView,
     tail: TailView,
     highlighting: Highlighting,
@@ -52,8 +56,13 @@ impl GreptailApp {
         for path in tail_files {
             tail.open(path, &cc.egui_ctx);
         }
+        let editor: String = storage
+            .and_then(|s| eframe::get_value(s, EDITOR_KEY))
+            .unwrap_or_default();
         Self {
             mode,
+            editor,
+            settings_open: false,
             grep: GrepView::new(opts, history),
             tail,
             highlighting: Highlighting::new(rules),
@@ -86,12 +95,22 @@ impl eframe::App for GreptailApp {
                     .on_hover_text("Search files");
                 ui.selectable_value(&mut self.mode, Mode::Tail, "Tail")
                     .on_hover_text("Follow files as they grow");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Settings…").clicked() {
+                        self.settings_open = true;
+                    }
+                });
             });
         });
         match self.mode {
             Mode::Grep => self.grep.ui(ui, &mut self.highlighting),
             Mode::Tail => self.tail.ui(ui, &mut self.highlighting),
         }
+        if self.settings_open {
+            self.settings_window(ui.ctx());
+        }
+        crate::system::set_editor(&self.editor);
+        crate::system::error_window(ui.ctx());
         if self.highlighting.editor_open {
             self.highlighting.editor(ui.ctx());
         }
@@ -103,5 +122,46 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, RULES_KEY, &self.highlighting.rules);
         eframe::set_value(storage, TAIL_FILES_KEY, &self.tail.open_paths());
         eframe::set_value(storage, MODE_KEY, &self.mode);
+        eframe::set_value(storage, EDITOR_KEY, &self.editor);
+    }
+}
+
+impl GreptailApp {
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.settings_open;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.strong("Editor");
+                ui.label(
+                    "Command used by \"Open in editor at line\" and by double-clicking a line. \
+                     {file} and {line} are filled in; without {file}, the file goes last. \
+                     Leave empty to open files with their default app.",
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.editor)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("code -g {file}:{line}"),
+                );
+                ui.add_space(4.0);
+                ui.weak("Examples:");
+                for example in [
+                    "code -g {file}:{line}",
+                    r#""C:\Program Files\Notepad++\notepad++.exe" -n{line} "{file}""#,
+                    "subl {file}:{line}",
+                    "bbedit +{line} {file}",
+                    "open -a TextEdit {file}",
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.monospace(example);
+                        if ui.small_button("Use").clicked() {
+                            self.editor = example.to_owned();
+                        }
+                    });
+                }
+            });
+        self.settings_open = open;
     }
 }

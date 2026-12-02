@@ -62,6 +62,12 @@ cargo run --release
   Lines longer than 4 KB are cut.
 - At most 1,000,000 matching lines are kept per search.
 
+Double-click a line (or right-click > *Open in editor at line N*) to open the
+file at that line in your editor. Set the editor command in **Settings…**,
+for example `code -g {file}:{line}` or
+`"C:\Program Files\Notepad++\notepad++.exe" -n{line} "{file}"`.
+Without one, files open in their default app.
+
 Click a line to see it in full, wrapped, in the pane under the list; you can
 select and copy part of it there.
 
