@@ -41,7 +41,7 @@ impl Highlighting {
         let mut action = None;
         let count = self.rules.len();
         egui::Grid::new("rules_grid")
-            .num_columns(8)
+            .num_columns(9)
             .striped(true)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
@@ -50,6 +50,8 @@ impl Highlighting {
                 ui.strong("Regex");
                 ui.strong("Case");
                 ui.strong("Colours");
+                ui.strong("Alert")
+                    .on_hover_text("Beep when a new line in a followed (tailed) file matches");
                 ui.strong("Preview");
                 ui.label("");
                 ui.label("");
@@ -81,6 +83,8 @@ impl Highlighting {
                         ui.color_edit_button_srgba(&mut rule.background)
                             .on_hover_text("Background colour");
                     });
+                    ui.checkbox(&mut rule.alert, "")
+                        .on_hover_text("Beep when a new line in a followed (tailed) file matches");
                     let sample = if rule.pattern.is_empty() {
                         "Sample"
                     } else {

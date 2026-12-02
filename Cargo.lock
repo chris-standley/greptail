@@ -1555,14 +1555,17 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui_extras",
+ "encoding_rs",
  "globset",
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "memchr",
  "rfd",
  "serde",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

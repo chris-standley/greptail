@@ -7,7 +7,10 @@ mod grep_ui;
 mod highlight;
 mod rules_ui;
 mod search;
+mod sound;
 mod system;
+mod tail;
+mod tail_ui;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
