@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grep: sort the file list by name, most matches, or newest first.
+  Remembered between runs.
 - Grep: Saved searches menu to save the whole form under a name and fill it
   back in later. Remembered between runs.
 - Shortcuts: Ctrl/Cmd+F goes to the Grep search box or the Tail Find box;
