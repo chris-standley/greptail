@@ -6,13 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
-use grep_searcher::sinks::Lossy;
-use grep_searcher::{BinaryDetection, SearcherBuilder};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::{WalkBuilder, WalkState};
 
 /// Stop collecting once this many matching lines are held, to keep memory
@@ -38,6 +37,101 @@ pub struct SearchOptions {
     /// Report the lines that do not match.
     pub invert: bool,
     pub subfolders: bool,
+    /// Only files larger than this, such as `500KB` or `2MB`. Empty means no limit.
+    pub larger_than: String,
+    /// Only files smaller than this.
+    pub smaller_than: String,
+    /// Only files modified within this long, such as `30m`, `12h` or `7d`.
+    pub modified_within: String,
+    /// Lines to show before and after each match.
+    pub context_lines: u8,
+}
+
+/// Limits on file size and age, parsed from `SearchOptions`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileLimits {
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    pub max_age: Option<Duration>,
+}
+
+impl FileLimits {
+    pub fn from_options(opts: &SearchOptions) -> Result<Self, String> {
+        Ok(Self {
+            min_size: parse_size(&opts.larger_than).map_err(|e| format!("Larger than: {e}"))?,
+            max_size: parse_size(&opts.smaller_than).map_err(|e| format!("Smaller than: {e}"))?,
+            max_age: parse_age(&opts.modified_within)
+                .map_err(|e| format!("Modified within: {e}"))?,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn allows(&self, meta: &std::fs::Metadata, now: SystemTime) -> bool {
+        let len = meta.len();
+        if self.min_size.is_some_and(|m| len <= m) || self.max_size.is_some_and(|m| len >= m) {
+            return false;
+        }
+        if let Some(age) = self.max_age {
+            let Ok(modified) = meta.modified() else {
+                return false;
+            };
+            // Files dated in the future count as new.
+            if now.duration_since(modified).is_ok_and(|d| d > age) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Parses sizes like `500`, `500KB`, `2 MB` or `1.5GB`. A bare number is KB.
+pub fn parse_size(s: &str) -> Result<Option<u64>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let num: f64 = num
+        .parse()
+        .map_err(|_| format!("'{s}' is not a size like 500KB or 2MB"))?;
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "k" | "kb" => 1024,
+        "b" | "bytes" => 1,
+        "m" | "mb" => 1024 * 1024,
+        "g" | "gb" => 1024 * 1024 * 1024,
+        _ => return Err(format!("'{s}' is not a size like 500KB or 2MB")),
+    };
+    Ok(Some((num * mult as f64) as u64))
+}
+
+/// Parses ages like `30m`, `12h`, `7d` or `2w`. A bare number is days.
+pub fn parse_age(s: &str) -> Result<Option<Duration>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let num: f64 = num
+        .parse()
+        .map_err(|_| format!("'{s}' is not a time like 30m, 12h or 7d"))?;
+    let secs: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "s" | "sec" | "secs" | "seconds" => 1.0,
+        "m" | "min" | "mins" | "minutes" => 60.0,
+        "h" | "hr" | "hrs" | "hours" => 3600.0,
+        "" | "d" | "day" | "days" => 86400.0,
+        "w" | "wk" | "weeks" => 7.0 * 86400.0,
+        _ => return Err(format!("'{s}' is not a time like 30m, 12h or 7d")),
+    };
+    Ok(Some(Duration::from_secs_f64(num * secs)))
 }
 
 /// A line that matched, with the byte ranges of the matches inside it.
@@ -46,6 +140,54 @@ pub struct LineMatch {
     pub line_number: u64,
     pub text: String,
     pub ranges: Vec<(usize, usize)>,
+    /// A line shown around a match, not a match itself.
+    pub context: bool,
+}
+
+/// Collects matching and context lines for one file.
+struct Collector<'a> {
+    matcher: &'a RegexMatcher,
+    invert: bool,
+    lines: Vec<LineMatch>,
+    lines_held: &'a AtomicU64,
+    hit_limit: &'a AtomicBool,
+    cancel: &'a AtomicBool,
+}
+
+impl Collector<'_> {
+    fn push(&mut self, line_number: Option<u64>, bytes: &[u8], context: bool) -> bool {
+        let text = String::from_utf8_lossy(bytes);
+        let text = truncate(text.trim_end_matches(['\n', '\r']), MAX_LINE_BYTES);
+        // Context lines next to inverted matches are the lines that match.
+        let ranges = if self.invert == context {
+            match_ranges(self.matcher, text)
+        } else {
+            Vec::new()
+        };
+        self.lines.push(LineMatch {
+            line_number: line_number.unwrap_or(0),
+            text: text.to_owned(),
+            ranges,
+            context,
+        });
+        if self.lines_held.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_LINES {
+            self.hit_limit.store(true, Ordering::Relaxed);
+            return false;
+        }
+        !self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+impl Sink for Collector<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _: &Searcher, m: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        Ok(self.push(m.line_number(), m.bytes(), false))
+    }
+
+    fn context(&mut self, _: &Searcher, c: &SinkContext<'_>) -> Result<bool, Self::Error> {
+        Ok(self.push(c.line_number(), c.bytes(), true))
+    }
 }
 
 #[derive(Debug)]
@@ -121,6 +263,7 @@ pub fn validate(opts: &SearchOptions) -> Result<(), String> {
     }
     build_globs(&opts.include)?;
     build_globs(&opts.exclude)?;
+    FileLimits::from_options(opts)?;
     build_matcher(opts)?;
     Ok(())
 }
@@ -140,13 +283,14 @@ pub fn run(
         notify();
     };
 
-    let (matcher, include, exclude) = match (
+    let (matcher, include, exclude, limits) = match (
         build_matcher(&opts),
         build_globs(&opts.include),
         build_globs(&opts.exclude),
+        FileLimits::from_options(&opts),
     ) {
-        (Ok(m), Ok(i), Ok(e)) => (m, i, e),
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+        (Ok(m), Ok(i), Ok(e), Ok(l)) => (m, i, e, l),
+        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
             let _ = tx.send(SearchEvent::Error {
                 path: PathBuf::new(),
                 message: e,
@@ -178,6 +322,8 @@ pub fn run(
         });
     }
 
+    let limits = (!limits.is_empty()).then_some(limits);
+    let now = SystemTime::now();
     let lines_held = Arc::new(AtomicU64::new(0));
     let hit_limit = Arc::new(AtomicBool::new(false));
 
@@ -187,6 +333,7 @@ pub fn run(
         let matcher = matcher.clone();
         let include = include.clone();
         let exclude = exclude.clone();
+        let limits = limits.clone();
         let progress = progress.clone();
         let lines_held = lines_held.clone();
         let hit_limit = hit_limit.clone();
@@ -194,6 +341,8 @@ pub fn run(
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
             .invert_match(invert)
+            .before_context(opts.context_lines as usize)
+            .after_context(opts.context_lines as usize)
             .binary_detection(BinaryDetection::quit(0))
             .build();
 
@@ -220,32 +369,23 @@ pub fn run(
             {
                 return WalkState::Continue;
             }
+            if let Some(limits) = &limits
+                && !entry.metadata().is_ok_and(|m| limits.allows(&m, now))
+            {
+                return WalkState::Continue;
+            }
 
             let path = entry.path();
-            let mut lines = Vec::new();
-            let result = searcher.search_path(
-                &matcher,
-                path,
-                Lossy(|line_number, line: &str| {
-                    let line = line.trim_end_matches(['\n', '\r']);
-                    let line = truncate(line, MAX_LINE_BYTES);
-                    let ranges = if invert {
-                        Vec::new()
-                    } else {
-                        match_ranges(&matcher, line)
-                    };
-                    lines.push(LineMatch {
-                        line_number,
-                        text: line.to_owned(),
-                        ranges,
-                    });
-                    if lines_held.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_LINES {
-                        hit_limit.store(true, Ordering::Relaxed);
-                        return Ok(false);
-                    }
-                    Ok(!progress.cancel.load(Ordering::Relaxed))
-                }),
-            );
+            let mut sink = Collector {
+                matcher: &matcher,
+                invert,
+                lines: Vec::new(),
+                lines_held: &lines_held,
+                hit_limit: &hit_limit,
+                cancel: &progress.cancel,
+            };
+            let result = searcher.search_path(&matcher, path, &mut sink);
+            let lines = sink.lines;
             progress.files_searched.fetch_add(1, Ordering::Relaxed);
             match result {
                 Err(err) => {
@@ -474,6 +614,77 @@ mod tests {
         o.folders = dir.path().join("a.log").display().to_string();
         let (files, _, _) = search(o);
         assert_eq!(names(&files), ["a.log"]);
+    }
+
+    #[test]
+    fn sizes_and_ages_parse() {
+        assert_eq!(parse_size(""), Ok(None));
+        assert_eq!(parse_size("500"), Ok(Some(500 * 1024)));
+        assert_eq!(parse_size("2 MB"), Ok(Some(2 * 1024 * 1024)));
+        assert_eq!(parse_size("1.5gb"), Ok(Some(1536 * 1024 * 1024)));
+        assert_eq!(parse_size("10b"), Ok(Some(10)));
+        assert!(parse_size("lots").is_err());
+        assert!(parse_size("5 parsecs").is_err());
+        assert_eq!(parse_age("30m"), Ok(Some(Duration::from_secs(1800))));
+        assert_eq!(parse_age("12h"), Ok(Some(Duration::from_secs(43200))));
+        assert_eq!(parse_age("2"), Ok(Some(Duration::from_secs(172800))));
+        assert_eq!(parse_age("1w"), Ok(Some(Duration::from_secs(604800))));
+        assert!(parse_age("soon").is_err());
+    }
+
+    #[test]
+    fn size_and_age_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("small.log"), "hit\n").unwrap();
+        fs::write(root.join("big.log"), format!("hit\n{}", "x".repeat(4000))).unwrap();
+        fs::write(root.join("old.log"), "hit\n").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3 * 86400);
+        fs::File::options()
+            .write(true)
+            .open(root.join("old.log"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let mut o = opts(&dir, "hit");
+        o.larger_than = "1KB".into();
+        assert_eq!(names(&search(o.clone()).0), ["big.log"]);
+
+        o.larger_than.clear();
+        o.smaller_than = "1KB".into();
+        assert_eq!(names(&search(o.clone()).0), ["old.log", "small.log"]);
+
+        o.modified_within = "1d".into();
+        assert_eq!(names(&search(o.clone()).0), ["small.log"]);
+
+        o.modified_within = "abc".into();
+        assert!(validate(&o).is_err());
+    }
+
+    #[test]
+    fn context_lines_surround_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let text: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        fs::write(dir.path().join("x.txt"), text).unwrap();
+        let mut o = opts(&dir, "line 5");
+        o.context_lines = 2;
+        let (files, _, _) = search(o);
+        let got: Vec<_> = files[0]
+            .lines
+            .iter()
+            .map(|l| (l.line_number, l.context, l.ranges.is_empty()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (3, true, true),
+                (4, true, true),
+                (5, false, false),
+                (6, true, true),
+                (7, true, true)
+            ]
+        );
     }
 
     #[test]

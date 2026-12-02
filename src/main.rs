@@ -11,6 +11,7 @@ mod search;
 mod sound;
 mod system;
 mod tail;
+mod tail_buffer;
 mod tail_ui;
 
 fn main() -> eframe::Result<()> {

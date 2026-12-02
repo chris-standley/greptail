@@ -17,10 +17,59 @@ use crate::rules_ui::Highlighting;
 use crate::search::{self, LineMatch, Progress, SearchEvent, SearchOptions, SearchSummary};
 use crate::system;
 
+/// Recently used values, newest first.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct History {
+    pub patterns: Vec<String>,
+    pub folders: Vec<String>,
+    pub includes: Vec<String>,
+}
+
+const HISTORY_LEN: usize = 20;
+
+fn remember(list: &mut Vec<String>, value: &str) {
+    if value.trim().is_empty() {
+        return;
+    }
+    list.retain(|v| v != value);
+    list.insert(0, value.to_owned());
+    list.truncate(HISTORY_LEN);
+}
+
+impl History {
+    fn record(&mut self, opts: &SearchOptions) {
+        remember(&mut self.patterns, &opts.pattern);
+        remember(&mut self.folders, &opts.folders);
+        remember(&mut self.includes, &opts.include);
+    }
+}
+
+/// A small ▾ button listing earlier values; returns the one picked.
+fn history_button(ui: &mut egui::Ui, id: &str, list: &[String]) -> Option<String> {
+    let mut picked = None;
+    ui.add_enabled_ui(!list.is_empty(), |ui| {
+        ui.push_id(id, |ui| {
+            ui.menu_button("▾", |ui| {
+                for v in list {
+                    if ui.add(egui::Button::new(v).truncate()).clicked() {
+                        picked = Some(v.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Recent");
+        });
+    });
+    picked
+}
+
 struct FileEntry {
     path: PathBuf,
     /// The rows of this file inside `GrepView::rows`; a file's rows are contiguous.
     rows: Range<usize>,
+    /// Matching lines, not counting context lines.
+    matches: usize,
 }
 
 struct Row {
@@ -37,8 +86,11 @@ struct Running {
 #[derive(Default)]
 pub struct GrepView {
     pub opts: SearchOptions,
+    pub history: History,
     files: Vec<FileEntry>,
     rows: Vec<Row>,
+    /// Matching lines across all files, not counting context lines.
+    matches: usize,
     /// Index into `files` when the table shows a single file.
     file_filter: Option<usize>,
     /// Index into `rows`.
@@ -53,9 +105,10 @@ pub struct GrepView {
 }
 
 impl GrepView {
-    pub fn new(opts: SearchOptions) -> Self {
+    pub fn new(opts: SearchOptions, history: History) -> Self {
         Self {
             opts,
+            history,
             ..Default::default()
         }
     }
@@ -66,8 +119,10 @@ impl GrepView {
             return;
         }
         self.form_error = None;
+        self.history.record(&self.opts);
         self.files.clear();
         self.rows.clear();
+        self.matches = 0;
         self.errors.clear();
         self.file_filter = None;
         self.selected = None;
@@ -100,11 +155,14 @@ impl GrepView {
                 SearchEvent::File(f) => {
                     let file = self.files.len();
                     let start = self.rows.len();
+                    let matches = f.lines.iter().filter(|l| !l.context).count();
+                    self.matches += matches;
                     self.rows
                         .extend(f.lines.into_iter().map(|line| Row { file, line }));
                     self.files.push(FileEntry {
                         path: f.path,
                         rows: start..self.rows.len(),
+                        matches,
                     });
                 }
                 SearchEvent::Error { path, message } => self.errors.push((path, message)),
@@ -144,6 +202,7 @@ impl GrepView {
             self.files.push(FileEntry {
                 path: entry.path,
                 rows: start..self.rows.len(),
+                matches: entry.matches,
             });
         }
     }
@@ -217,7 +276,7 @@ impl GrepView {
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.opts.pattern)
-                            .desired_width(ui.available_width() - 90.0)
+                            .desired_width(ui.available_width() - 122.0)
                             .font(egui::TextStyle::Monospace)
                             .hint_text(if self.opts.regex {
                                 "Regular expression"
@@ -226,6 +285,9 @@ impl GrepView {
                             }),
                     );
                     submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(v) = history_button(ui, "hist_pattern", &self.history.patterns) {
+                        self.opts.pattern = v;
+                    }
                     if running {
                         if ui
                             .add_sized([80.0, 20.0], egui::Button::new("Stop"))
@@ -246,11 +308,14 @@ impl GrepView {
                     let r = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.opts.folders)
-                                .desired_width(ui.available_width() - 90.0)
+                                .desired_width(ui.available_width() - 122.0)
                                 .hint_text("Folder or file; separate several with ;"),
                         )
                         .on_hover_text("One or more folders or files, separated by ;");
                     submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(v) = history_button(ui, "hist_folders", &self.history.folders) {
+                        self.opts.folders = v;
+                    }
                     if ui
                         .add_sized([80.0, 20.0], egui::Button::new("Browse…"))
                         .clicked()
@@ -268,7 +333,7 @@ impl GrepView {
 
                 ui.label("File names:");
                 ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 70.0) / 2.0;
+                    let w = (ui.available_width() - 102.0) / 2.0;
                     let r = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.opts.include)
@@ -280,6 +345,9 @@ impl GrepView {
                              separated by ;. Leave empty to search all files.",
                         );
                     submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(v) = history_button(ui, "hist_include", &self.history.includes) {
+                        self.opts.include = v;
+                    }
                     ui.label("Exclude:");
                     let r = ui
                         .add(
@@ -295,6 +363,39 @@ impl GrepView {
                 });
                 ui.end_row();
 
+                ui.label("Only files:");
+                ui.horizontal(|ui| {
+                    let field = |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, tip: &str| {
+                        ui.label(label);
+                        let r = ui
+                            .add(egui::TextEdit::singleline(value).desired_width(90.0).hint_text(hint))
+                            .on_hover_text(tip);
+                        r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    };
+                    submit |= field(
+                        ui,
+                        "larger than",
+                        &mut self.opts.larger_than,
+                        "e.g. 500KB",
+                        "Skip files this size or smaller. Units: B, KB, MB, GB (KB if none).",
+                    );
+                    submit |= field(
+                        ui,
+                        "smaller than",
+                        &mut self.opts.smaller_than,
+                        "e.g. 2MB",
+                        "Skip files this size or larger. Units: B, KB, MB, GB (KB if none).",
+                    );
+                    submit |= field(
+                        ui,
+                        "modified within",
+                        &mut self.opts.modified_within,
+                        "e.g. 12h",
+                        "Skip files not modified within this long. Units: m, h, d, w (days if none).",
+                    );
+                });
+                ui.end_row();
+
                 ui.label("");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.opts.regex, "Regular expression");
@@ -303,6 +404,10 @@ impl GrepView {
                     ui.checkbox(&mut self.opts.invert, "Lines not matching")
                         .on_hover_text("List the lines that do not contain the text");
                     ui.checkbox(&mut self.opts.subfolders, "Include subfolders");
+                    ui.separator();
+                    ui.label("Context lines:");
+                    ui.add(egui::DragValue::new(&mut self.opts.context_lines).range(0..=20))
+                        .on_hover_text("Also show this many lines before and after each match");
                 });
                 ui.end_row();
             });
@@ -317,7 +422,7 @@ impl GrepView {
 
     fn status_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let lines = self.rows.len();
+            let lines = self.matches;
             let files = self.files.len();
             if let Some(r) = &self.running {
                 ui.spinner();
@@ -368,7 +473,7 @@ impl GrepView {
         let roots: Vec<PathBuf> = search::split_list(&self.opts.folders)
             .map(PathBuf::from)
             .collect();
-        let all_label = format!("All files ({})", fmt_count(self.rows.len() as u64));
+        let all_label = format!("All files ({})", fmt_count(self.matches as u64));
         if ui
             .selectable_label(self.file_filter.is_none(), all_label)
             .clicked()
@@ -383,7 +488,7 @@ impl GrepView {
             |ui, range| {
                 for i in range {
                     let f = &self.files[i];
-                    let text = format!("{} ({})", display_path(&f.path, &roots), f.rows.len());
+                    let text = format!("{} ({})", display_path(&f.path, &roots), f.matches);
                     let r = ui
                         .add(egui::Button::selectable(self.file_filter == Some(i), text).truncate())
                         .on_hover_text(f.path.display().to_string());
@@ -445,13 +550,14 @@ impl GrepView {
         ui.add_space(2.0);
     }
 
-    fn export_rows(&self) -> impl Iterator<Item = (&Path, u64, &str)> {
+    fn export_rows(&self) -> impl Iterator<Item = (&Path, u64, &str, bool)> {
         self.visible_rows().map(|i| {
             let r = &self.rows[i];
             (
                 self.files[r.file].path.as_path(),
                 r.line.line_number,
                 r.line.text.as_str(),
+                r.line.context,
             )
         })
     }
@@ -501,8 +607,9 @@ impl GrepView {
 
         let mono = egui::TextStyle::Monospace.resolve(ui.style());
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
-        let highlight_bg = Color32::from_rgb(255, 220, 80);
+        let highlight_bg = MATCH_BG;
         let text_color = ui.visuals().text_color();
+        let weak_color = ui.visuals().weak_text_color();
 
         let mut table = TableBuilder::new(ui)
             .striped(true)
@@ -544,7 +651,11 @@ impl GrepView {
                     } else {
                         highlighting.compiled.style_for(&r.line.text)
                     };
-                    let text_color = style.map_or(text_color, |s| s.text);
+                    let text_color = if r.line.context && style.is_none() {
+                        weak_color
+                    } else {
+                        style.map_or(text_color, |s| s.text)
+                    };
                     row.col(|ui| {
                         paint_style(ui, style);
                         let name = path.file_name().unwrap_or(path.as_os_str());
@@ -630,6 +741,17 @@ fn highlighted(
     color: Color32,
     highlight_bg: Color32,
 ) -> LayoutJob {
+    highlight_job(&line.text, &line.ranges, font, color, highlight_bg)
+}
+
+/// Lays out `text` with the byte `ranges` shown as highlighted matches.
+pub fn highlight_job(
+    text: &str,
+    ranges: &[(usize, usize)],
+    font: egui::FontId,
+    color: Color32,
+    highlight_bg: Color32,
+) -> LayoutJob {
     let plain = TextFormat {
         font_id: font.clone(),
         color,
@@ -642,9 +764,8 @@ fn highlighted(
         ..Default::default()
     };
     let mut job = LayoutJob::default();
-    let text = line.text.as_str();
     let mut pos = 0;
-    for &(start, end) in &line.ranges {
+    for &(start, end) in ranges {
         if start < pos || end > text.len() {
             continue;
         }
@@ -655,6 +776,9 @@ fn highlighted(
     job.append(&text[pos..], 0.0, plain);
     job
 }
+
+/// Background colour of highlighted matches.
+pub const MATCH_BG: Color32 = Color32::from_rgb(255, 220, 80);
 
 /// The path relative to whichever search root contains it.
 fn display_path(path: &Path, roots: &[PathBuf]) -> String {
@@ -718,6 +842,7 @@ mod tests {
             line_number: 1,
             text: "an error and an error".into(),
             ranges: vec![(3, 8), (16, 21)],
+            context: false,
         };
         let job = highlighted(
             &line,
