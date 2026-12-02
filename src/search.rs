@@ -207,6 +207,10 @@ enum Archive {
     Zip,
 }
 
+pub(crate) fn is_archive(name: &std::ffi::OsStr) -> bool {
+    archive_kind(name).is_some()
+}
+
 fn archive_kind(name: &std::ffi::OsStr) -> Option<Archive> {
     let name = name.to_string_lossy().to_ascii_lowercase();
     if name.ends_with(".gz") {
@@ -309,7 +313,7 @@ pub fn split_list(s: &str) -> impl Iterator<Item = &str> {
     s.split(';').map(str::trim).filter(|p| !p.is_empty())
 }
 
-fn build_globs(list: &str) -> Result<Option<GlobSet>, String> {
+pub(crate) fn build_globs(list: &str) -> Result<Option<GlobSet>, String> {
     let mut builder = GlobSetBuilder::new();
     let mut any = false;
     for pat in split_list(list) {
@@ -450,6 +454,49 @@ pub fn validate(opts: &SearchOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn build_searcher(opts: &SearchOptions, context: usize) -> Searcher {
+    SearcherBuilder::new()
+        .line_number(true)
+        .invert_match(opts.invert)
+        .before_context(context)
+        .after_context(context)
+        .binary_detection(BinaryDetection::quit(0))
+        .encoding(
+            Some(crate::encoding::for_label(&opts.encoding))
+                .filter(|e| *e != encoding_rs::UTF_8)
+                .and_then(|e| grep_searcher::Encoding::new(e.name()).ok()),
+        )
+        .build()
+}
+
+/// Searches `bytes`, whole lines from a file whose first line is line
+/// `first_line`, and returns the lines found.
+pub fn search_bytes(
+    opts: &SearchOptions,
+    matcher: &LineMatcher,
+    highlighter: &RegexMatcher,
+    bytes: &[u8],
+    first_line: u64,
+) -> std::io::Result<Vec<LineMatch>> {
+    let lines_held = AtomicU64::new(0);
+    let hit_limit = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    let ctx = CollectCtx {
+        matcher: highlighter,
+        invert: opts.invert,
+        lines_held: &lines_held,
+        hit_limit: &hit_limit,
+        cancel: &cancel,
+        first_only: false,
+    };
+    let mut searcher = build_searcher(opts, opts.context_lines as usize);
+    let mut found = ctx.collect(|c| searcher.search_slice(matcher, bytes, c))?;
+    for l in &mut found.lines {
+        l.line_number += first_line - 1;
+    }
+    Ok(found.lines)
+}
+
 /// Runs a search to completion on the calling thread, using a pool of worker
 /// threads for the files. Call it from a background thread. `notify` is called
 /// after each event is sent so the UI can wake up.
@@ -539,18 +586,7 @@ pub fn run(
         } else {
             opts.context_lines as usize
         };
-        let mut searcher = SearcherBuilder::new()
-            .line_number(true)
-            .invert_match(invert)
-            .before_context(context)
-            .after_context(context)
-            .binary_detection(BinaryDetection::quit(0))
-            .encoding(
-                Some(crate::encoding::for_label(&opts.encoding))
-                    .filter(|e| *e != encoding_rs::UTF_8)
-                    .and_then(|e| grep_searcher::Encoding::new(e.name()).ok()),
-            )
-            .build();
+        let mut searcher = build_searcher(&opts, context);
 
         Box::new(move |entry| {
             if progress.cancel.load(Ordering::Relaxed) || hit_limit.load(Ordering::Relaxed) {
