@@ -47,6 +47,11 @@ cargo run --release
   a file to show only its lines.
 - Right-click a line to copy it or its path, open the file, or show it in
   Finder/Explorer.
+- **Highlighting rules** (the *Highlighting…* button) colour whole lines that
+  match a text or regex. The first matching rule wins.
+- **Export** the shown results (all files, or the file selected in the list)
+  as `file:line:text`, CSV, or just the lines, or copy them to the clipboard.
+  Lines longer than 4 KB are cut.
 - At most 1,000,000 matching lines are kept per search.
 
 More features are listed in `CHANGELOG.md` as they are finished.

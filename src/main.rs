@@ -2,7 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod export;
 mod grep_ui;
+mod highlight;
+mod rules_ui;
 mod search;
 mod system;
 

@@ -1,0 +1,160 @@
+//! Highlighting rules: colour whole lines that match a pattern. Grep and
+//! Tail share the same rules.
+
+use eframe::egui::Color32;
+use grep_regex::RegexMatcher;
+
+use crate::search::{self, SearchOptions};
+use grep_matcher::Matcher;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Rule {
+    pub enabled: bool,
+    pub pattern: String,
+    pub regex: bool,
+    pub match_case: bool,
+    pub text: Color32,
+    pub background: Color32,
+}
+
+impl Default for Rule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pattern: String::new(),
+            regex: false,
+            match_case: false,
+            text: Color32::WHITE,
+            background: Color32::from_rgb(160, 30, 30),
+        }
+    }
+}
+
+impl Rule {
+    fn new(pattern: &str, text: Color32, background: Color32) -> Self {
+        Self {
+            pattern: pattern.into(),
+            text,
+            background,
+            ..Default::default()
+        }
+    }
+
+    pub fn defaults() -> Vec<Rule> {
+        vec![
+            Rule::new("ERROR", Color32::WHITE, Color32::from_rgb(150, 30, 30)),
+            Rule::new("WARN", Color32::BLACK, Color32::from_rgb(230, 170, 50)),
+        ]
+    }
+
+    fn matcher(&self) -> Result<RegexMatcher, String> {
+        search::build_matcher(&SearchOptions {
+            pattern: self.pattern.clone(),
+            regex: self.regex,
+            match_case: self.match_case,
+            ..Default::default()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub text: Color32,
+    pub background: Color32,
+}
+
+/// Rules compiled for matching. Rebuilt whenever the rules change.
+#[derive(Default)]
+pub struct Compiled {
+    source: Vec<Rule>,
+    matchers: Vec<(RegexMatcher, Style)>,
+    /// Problems with individual rules, by rule index.
+    pub errors: Vec<(usize, String)>,
+}
+
+impl Compiled {
+    /// Recompiles if `rules` differ from what was compiled last time.
+    pub fn update(&mut self, rules: &[Rule]) {
+        if self.source == rules {
+            return;
+        }
+        self.source = rules.to_vec();
+        self.matchers.clear();
+        self.errors.clear();
+        for (i, rule) in rules.iter().enumerate() {
+            if !rule.enabled || rule.pattern.is_empty() {
+                continue;
+            }
+            match rule.matcher() {
+                Ok(m) => self.matchers.push((
+                    m,
+                    Style {
+                        text: rule.text,
+                        background: rule.background,
+                    },
+                )),
+                Err(e) => self.errors.push((i, e)),
+            }
+        }
+    }
+
+    /// The style of the first rule that matches `line`.
+    pub fn style_for(&self, line: &str) -> Option<Style> {
+        self.matchers
+            .iter()
+            .find(|(m, _)| m.is_match(line.as_bytes()).unwrap_or(false))
+            .map(|(_, s)| *s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_matching_rule_wins() {
+        let rules = vec![
+            Rule::new("fatal", Color32::RED, Color32::BLACK),
+            Rule::new("error", Color32::WHITE, Color32::RED),
+        ];
+        let mut c = Compiled::default();
+        c.update(&rules);
+        assert_eq!(c.style_for("FATAL error").unwrap().text, Color32::RED);
+        assert_eq!(c.style_for("an Error").unwrap().text, Color32::WHITE);
+        assert_eq!(c.style_for("all good"), None);
+    }
+
+    #[test]
+    fn disabled_empty_and_case_sensitive_rules() {
+        let mut rules = vec![
+            Rule::new("error", Color32::WHITE, Color32::RED),
+            Rule::new("", Color32::WHITE, Color32::BLUE),
+        ];
+        rules[0].match_case = true;
+        let mut c = Compiled::default();
+        c.update(&rules);
+        assert_eq!(c.style_for("ERROR"), None);
+        assert!(c.style_for("error").is_some());
+
+        rules[0].enabled = false;
+        c.update(&rules);
+        assert_eq!(c.style_for("error"), None);
+    }
+
+    #[test]
+    fn regex_rules_and_errors() {
+        let mut rules = vec![Rule::new(r"\d{3} ms", Color32::WHITE, Color32::RED)];
+        rules[0].regex = true;
+        rules.push(Rule {
+            regex: true,
+            ..Rule::new("(", Color32::WHITE, Color32::RED)
+        });
+        let mut c = Compiled::default();
+        c.update(&rules);
+        assert!(c.style_for("took 250 ms").is_some());
+        assert!(c.style_for("took 25 ms").is_none());
+        assert_eq!(c.errors.len(), 1);
+        assert_eq!(c.errors[0].0, 1);
+    }
+}

@@ -11,6 +11,9 @@ use std::time::Instant;
 use eframe::egui::{self, Color32, RichText, TextFormat, text::LayoutJob};
 use egui_extras::{Column, TableBuilder};
 
+use crate::export;
+use crate::highlight::Style;
+use crate::rules_ui::Highlighting;
 use crate::search::{self, LineMatch, Progress, SearchEvent, SearchOptions, SearchSummary};
 use crate::system;
 
@@ -46,6 +49,7 @@ pub struct GrepView {
     errors: Vec<(PathBuf, String)>,
     show_errors: bool,
     form_error: Option<String>,
+    export_status: Option<Result<String, String>>,
 }
 
 impl GrepView {
@@ -151,7 +155,7 @@ impl GrepView {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
         self.handle_keys(&ctx);
@@ -162,7 +166,10 @@ impl GrepView {
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| self.files_ui(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.table_ui(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.toolbar_ui(ui, highlighting);
+            self.table_ui(ui, highlighting);
+        });
 
         if self.show_errors {
             self.errors_window(&ctx);
@@ -389,7 +396,94 @@ impl GrepView {
         );
     }
 
-    fn table_ui(&mut self, ui: &mut egui::Ui) {
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui, highlighting: &mut Highlighting) {
+        ui.horizontal(|ui| {
+            let can_export = !self.visible_rows().is_empty() && self.running.is_none();
+            ui.add_enabled_ui(can_export, |ui| {
+                ui.menu_button("Export", |ui| {
+                    let mut chosen = None;
+                    if ui.button("Save as text (file:line:text)…").clicked() {
+                        chosen = Some(export::Format::Text);
+                    }
+                    if ui.button("Save as CSV…").clicked() {
+                        chosen = Some(export::Format::Csv);
+                    }
+                    if ui.button("Save matching lines only…").clicked() {
+                        chosen = Some(export::Format::LinesOnly);
+                    }
+                    ui.separator();
+                    if ui.button("Copy to clipboard (file:line:text)").clicked() {
+                        let mut out = Vec::new();
+                        let _ = export::write(&mut out, export::Format::Text, self.export_rows());
+                        ui.ctx()
+                            .copy_text(String::from_utf8_lossy(&out).into_owned());
+                    }
+                    if let Some(format) = chosen {
+                        self.export_to_file(format);
+                    }
+                })
+                .response
+                .on_hover_text(if self.file_filter.is_some() {
+                    "Export the lines of the selected file"
+                } else {
+                    "Export all matching lines"
+                });
+            });
+            if ui.button("Highlighting…").clicked() {
+                highlighting.editor_open = true;
+            }
+            match &self.export_status {
+                Some(Ok(msg)) => {
+                    ui.weak(msg);
+                }
+                Some(Err(msg)) => {
+                    ui.colored_label(ui.visuals().error_fg_color, msg);
+                }
+                None => {}
+            }
+        });
+        ui.add_space(2.0);
+    }
+
+    fn export_rows(&self) -> impl Iterator<Item = (&Path, u64, &str)> {
+        self.visible_rows().map(|i| {
+            let r = &self.rows[i];
+            (
+                self.files[r.file].path.as_path(),
+                r.line.line_number,
+                r.line.text.as_str(),
+            )
+        })
+    }
+
+    fn export_to_file(&mut self, format: export::Format) {
+        let (name, ext, label) = match format {
+            export::Format::Csv => ("results.csv", "csv", "CSV"),
+            _ => ("results.txt", "txt", "Text"),
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(name)
+            .add_filter(label, &[ext])
+            .save_file()
+        else {
+            return;
+        };
+        let result = std::fs::File::create(&path).and_then(|f| {
+            let mut out = std::io::BufWriter::new(f);
+            export::write(&mut out, format, self.export_rows())
+        });
+        let count = self.visible_rows().len();
+        self.export_status = Some(match result {
+            Ok(()) => Ok(format!(
+                "Saved {} to {}",
+                plural(count, "line"),
+                path.display()
+            )),
+            Err(e) => Err(format!("Could not save {}: {e}", path.display())),
+        });
+    }
+
+    fn table_ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
         let visible = self.visible_rows();
         if visible.is_empty() {
             ui.centered_and_justified(|ui| {
@@ -443,18 +537,30 @@ impl GrepView {
                     let idx = visible.start + row.index();
                     let r = &self.rows[idx];
                     let path = &self.files[r.file].path;
-                    row.set_selected(self.selected == Some(idx));
+                    let selected = self.selected == Some(idx);
+                    row.set_selected(selected);
+                    let style = if selected {
+                        None
+                    } else {
+                        highlighting.compiled.style_for(&r.line.text)
+                    };
+                    let text_color = style.map_or(text_color, |s| s.text);
                     row.col(|ui| {
+                        paint_style(ui, style);
                         let name = path.file_name().unwrap_or(path.as_os_str());
-                        ui.label(name.to_string_lossy())
+                        ui.label(RichText::new(name.to_string_lossy()).color(text_color))
                             .on_hover_text(path.display().to_string());
                     });
                     row.col(|ui| {
+                        paint_style(ui, style);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(r.line.line_number.to_string()).weak());
+                            ui.label(
+                                RichText::new(r.line.line_number.to_string()).color(text_color),
+                            );
                         });
                     });
                     row.col(|ui| {
+                        paint_style(ui, style);
                         let job = highlighted(&r.line, mono.clone(), text_color, highlight_bg);
                         ui.add(egui::Label::new(job).truncate().selectable(false));
                     });
@@ -492,6 +598,17 @@ impl GrepView {
                 });
             });
         self.show_errors = open;
+    }
+}
+
+/// Fills the cell behind a highlighted line.
+fn paint_style(ui: &egui::Ui, style: Option<Style>) {
+    if let Some(s) = style {
+        ui.painter().rect_filled(
+            ui.max_rect().expand2(egui::vec2(4.0, 2.0)),
+            0.0,
+            s.background,
+        );
     }
 }
 
