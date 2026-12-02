@@ -9,6 +9,7 @@ publish = false
 eframe = { version = "0.38", features = ["persistence"] }
 egui_extras = "0.38"
 encoding_rs = "0.8"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 globset = "0.4"
 grep-matcher = "0.1"
 grep-regex = "0.1"
@@ -17,6 +18,7 @@ ignore = "0.4"
 memchr = "2"
 rfd = "0.18"
 serde = { version = "1.0.229", features = ["derive"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate64"] }
 
 [profile.release]
 opt-level = 3

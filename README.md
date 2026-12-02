@@ -46,6 +46,8 @@ cargo run --release
 - Searches every file, including hidden and git-ignored ones, using all CPU
   cores. Binary files are skipped. UTF-16 files with a byte-order mark are
   decoded.
+- **Inside .gz and .zip**: search compressed logs too. Patterns apply to
+  the files inside: `*.log` matches `app.log.gz` and `logs.zip/app.log`.
 - **Context lines**: show up to 20 lines before and after each match; they
   are dimmed and not counted as matches.
 - Matches are highlighted. The file list shows each file's match count; click

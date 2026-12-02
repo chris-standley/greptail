@@ -45,6 +45,8 @@ pub struct SearchOptions {
     pub modified_within: String,
     /// Lines to show before and after each match.
     pub context_lines: u8,
+    /// Also search inside .gz and .zip files.
+    pub archives: bool,
 }
 
 /// Limits on file size and age, parsed from `SearchOptions`.
@@ -144,6 +146,51 @@ pub struct LineMatch {
     pub context: bool,
 }
 
+/// What a `Collector` needs from the search as a whole.
+struct CollectCtx<'a> {
+    matcher: &'a RegexMatcher,
+    invert: bool,
+    lines_held: &'a AtomicU64,
+    hit_limit: &'a AtomicBool,
+    cancel: &'a AtomicBool,
+}
+
+impl<'a> CollectCtx<'a> {
+    /// Runs `search` with a fresh collector and returns the lines it found.
+    fn collect(
+        &self,
+        search: impl FnOnce(&mut Collector<'a>) -> std::io::Result<()>,
+    ) -> std::io::Result<Vec<LineMatch>> {
+        let mut c = Collector {
+            matcher: self.matcher,
+            invert: self.invert,
+            lines: Vec::new(),
+            lines_held: self.lines_held,
+            hit_limit: self.hit_limit,
+            cancel: self.cancel,
+        };
+        search(&mut c)?;
+        Ok(c.lines)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Archive {
+    Gz,
+    Zip,
+}
+
+fn archive_kind(name: &std::ffi::OsStr) -> Option<Archive> {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    if name.ends_with(".gz") {
+        Some(Archive::Gz)
+    } else if name.ends_with(".zip") {
+        Some(Archive::Zip)
+    } else {
+        None
+    }
+}
+
 /// Collects matching and context lines for one file.
 struct Collector<'a> {
     matcher: &'a RegexMatcher,
@@ -193,6 +240,8 @@ impl Sink for Collector<'_> {
 #[derive(Debug)]
 pub struct FileResult {
     pub path: PathBuf,
+    /// The file inside `path` when `path` is a .zip archive.
+    pub member: Option<String>,
     pub lines: Vec<LineMatch>,
 }
 
@@ -338,6 +387,7 @@ pub fn run(
         let lines_held = lines_held.clone();
         let hit_limit = hit_limit.clone();
         let invert = opts.invert;
+        let archives = opts.archives;
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
             .invert_match(invert)
@@ -364,10 +414,19 @@ pub fn run(
                 return WalkState::Continue;
             }
             let name = entry.file_name();
-            if include.as_ref().is_some_and(|g| !g.is_match(name))
-                || exclude.as_ref().is_some_and(|g| g.is_match(name))
-            {
+            if exclude.as_ref().is_some_and(|g| g.is_match(name)) {
                 return WalkState::Continue;
+            }
+            let archive = if archives { archive_kind(name) } else { None };
+            // An archive's own name needn't match: what's inside it must.
+            let included =
+                |name: &std::ffi::OsStr| include.as_ref().is_none_or(|g| g.is_match(name));
+            match archive {
+                None if !included(name) => return WalkState::Continue,
+                Some(Archive::Gz) if !included(Path::new(name).file_stem().unwrap_or(name)) => {
+                    return WalkState::Continue;
+                }
+                _ => {}
             }
             if let Some(limits) = &limits
                 && !entry.metadata().is_ok_and(|m| limits.allows(&m, now))
@@ -376,32 +435,95 @@ pub fn run(
             }
 
             let path = entry.path();
-            let mut sink = Collector {
+            let ctx = CollectCtx {
                 matcher: &matcher,
                 invert,
-                lines: Vec::new(),
                 lines_held: &lines_held,
                 hit_limit: &hit_limit,
                 cancel: &progress.cancel,
             };
-            let result = searcher.search_path(&matcher, path, &mut sink);
-            let lines = sink.lines;
-            progress.files_searched.fetch_add(1, Ordering::Relaxed);
-            match result {
-                Err(err) => {
-                    let _ = tx.send(SearchEvent::Error {
-                        path: path.to_owned(),
-                        message: err.to_string(),
+            let report = |member: Option<String>, result: std::io::Result<Vec<LineMatch>>| {
+                progress.files_searched.fetch_add(1, Ordering::Relaxed);
+                match result {
+                    Err(err) => {
+                        let _ = tx.send(SearchEvent::Error {
+                            path: match &member {
+                                Some(m) => path.join(m),
+                                None => path.to_owned(),
+                            },
+                            message: err.to_string(),
+                        });
+                    }
+                    Ok(lines) if !lines.is_empty() => {
+                        let _ = tx.send(SearchEvent::File(FileResult {
+                            path: path.to_owned(),
+                            member,
+                            lines,
+                        }));
+                        notify();
+                    }
+                    Ok(_) => {}
+                }
+            };
+            match archive {
+                None => report(
+                    None,
+                    ctx.collect(|c| searcher.search_path(&matcher, path, c)),
+                ),
+                Some(Archive::Gz) => report(
+                    None,
+                    std::fs::File::open(path).and_then(|f| {
+                        let reader = flate2::read::MultiGzDecoder::new(std::io::BufReader::new(f));
+                        ctx.collect(|c| searcher.search_reader(&matcher, reader, c))
+                    }),
+                ),
+                Some(Archive::Zip) => {
+                    let zip = std::fs::File::open(path).and_then(|f| {
+                        zip::ZipArchive::new(std::io::BufReader::new(f))
+                            .map_err(std::io::Error::other)
                     });
+                    let mut zip = match zip {
+                        Ok(z) => z,
+                        Err(e) => {
+                            report(None, Err(e));
+                            return WalkState::Continue;
+                        }
+                    };
+                    for i in 0..zip.len() {
+                        if progress.cancel.load(Ordering::Relaxed)
+                            || hit_limit.load(Ordering::Relaxed)
+                        {
+                            break;
+                        }
+                        let member = match zip.by_index(i) {
+                            Ok(m) => m,
+                            Err(e) => {
+                                report(Some(format!("#{i}")), Err(std::io::Error::other(e)));
+                                continue;
+                            }
+                        };
+                        if member.is_dir() {
+                            continue;
+                        }
+                        let member_name = match member.name() {
+                            Ok(n) => n.into_owned(),
+                            Err(_) => format!("#{i}"),
+                        };
+                        let file_name = Path::new(&member_name)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_owned();
+                        if !included(&file_name)
+                            || exclude.as_ref().is_some_and(|g| g.is_match(&file_name))
+                        {
+                            continue;
+                        }
+                        report(
+                            Some(member_name),
+                            ctx.collect(|c| searcher.search_reader(&matcher, member, c)),
+                        );
+                    }
                 }
-                Ok(()) if !lines.is_empty() => {
-                    let _ = tx.send(SearchEvent::File(FileResult {
-                        path: path.to_owned(),
-                        lines,
-                    }));
-                    notify();
-                }
-                Ok(()) => {}
             }
             WalkState::Continue
         })
@@ -683,6 +805,62 @@ mod tests {
                 (5, false, false),
                 (6, true, true),
                 (7, true, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn searches_inside_gz_and_zip() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut gz = flate2::write::GzEncoder::new(
+            fs::File::create(root.join("app.log.gz")).unwrap(),
+            flate2::Compression::default(),
+        );
+        gz.write_all(b"one\nERROR in gz\n").unwrap();
+        gz.finish().unwrap();
+
+        let mut zip = zip::ZipWriter::new(fs::File::create(root.join("old.zip")).unwrap());
+        let opts_zip = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("logs/a.log", opts_zip).unwrap();
+        zip.write_all(b"ERROR in zip\n").unwrap();
+        zip.start_file("notes.txt", opts_zip).unwrap();
+        zip.write_all(b"ERROR in txt\n").unwrap();
+        zip.finish().unwrap();
+
+        let mut o = opts(&dir, "error");
+        let (files, _, _) = search(o.clone());
+        assert!(files.is_empty(), "archives are skipped unless asked for");
+
+        o.archives = true;
+        o.include = "*.log".into();
+        let (mut files, errors, _) = search(o);
+        assert!(errors.is_empty(), "{errors:?}");
+        files.sort_by(|a, b| (&a.path, &a.member).cmp(&(&b.path, &b.member)));
+        let got: Vec<_> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.path.file_name().unwrap().to_string_lossy().into_owned(),
+                    f.member.clone(),
+                    f.lines[0].text.clone(),
+                    f.lines[0].line_number,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("app.log.gz".into(), None, "ERROR in gz".into(), 2),
+                (
+                    "old.zip".into(),
+                    Some("logs/a.log".into()),
+                    "ERROR in zip".into(),
+                    1
+                ),
             ]
         );
     }
