@@ -1,0 +1,19 @@
+// Hide the console window on Windows release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Greptail")
+            .with_inner_size([1100.0, 700.0])
+            .with_min_inner_size([500.0, 300.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Greptail",
+        options,
+        Box::new(|cc| Ok(Box::new(app::GreptailApp::new(cc)))),
+    )
+}
