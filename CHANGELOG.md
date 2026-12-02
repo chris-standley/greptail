@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tail: a Recent menu lists the last 20 files followed.
+- Tail: go to a line number (Ctrl+G or the Line box).
 - Settings: choose the text encoding for files without a byte-order mark
   (UTF-8, Windows code pages 1250-1254, Shift_JIS, GBK, Big5, EUC-KR), for
   both Grep and Tail.
