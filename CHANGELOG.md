@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Grep: show up to 20 context lines before and after each match, dimmed.
+  Counts still count only matches. Exports mark context lines (`-` in text,
+  a Type column in CSV).
 - Grep: only search files larger or smaller than a size, or modified within
   a time (e.g. 12h, 7d).
 - Grep: the last 20 search texts, folders and file name patterns are kept in

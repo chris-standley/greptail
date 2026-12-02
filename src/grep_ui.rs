@@ -68,6 +68,8 @@ struct FileEntry {
     path: PathBuf,
     /// The rows of this file inside `GrepView::rows`; a file's rows are contiguous.
     rows: Range<usize>,
+    /// Matching lines, not counting context lines.
+    matches: usize,
 }
 
 struct Row {
@@ -87,6 +89,8 @@ pub struct GrepView {
     pub history: History,
     files: Vec<FileEntry>,
     rows: Vec<Row>,
+    /// Matching lines across all files, not counting context lines.
+    matches: usize,
     /// Index into `files` when the table shows a single file.
     file_filter: Option<usize>,
     /// Index into `rows`.
@@ -118,6 +122,7 @@ impl GrepView {
         self.history.record(&self.opts);
         self.files.clear();
         self.rows.clear();
+        self.matches = 0;
         self.errors.clear();
         self.file_filter = None;
         self.selected = None;
@@ -150,11 +155,14 @@ impl GrepView {
                 SearchEvent::File(f) => {
                     let file = self.files.len();
                     let start = self.rows.len();
+                    let matches = f.lines.iter().filter(|l| !l.context).count();
+                    self.matches += matches;
                     self.rows
                         .extend(f.lines.into_iter().map(|line| Row { file, line }));
                     self.files.push(FileEntry {
                         path: f.path,
                         rows: start..self.rows.len(),
+                        matches,
                     });
                 }
                 SearchEvent::Error { path, message } => self.errors.push((path, message)),
@@ -194,6 +202,7 @@ impl GrepView {
             self.files.push(FileEntry {
                 path: entry.path,
                 rows: start..self.rows.len(),
+                matches: entry.matches,
             });
         }
     }
@@ -395,6 +404,10 @@ impl GrepView {
                     ui.checkbox(&mut self.opts.invert, "Lines not matching")
                         .on_hover_text("List the lines that do not contain the text");
                     ui.checkbox(&mut self.opts.subfolders, "Include subfolders");
+                    ui.separator();
+                    ui.label("Context lines:");
+                    ui.add(egui::DragValue::new(&mut self.opts.context_lines).range(0..=20))
+                        .on_hover_text("Also show this many lines before and after each match");
                 });
                 ui.end_row();
             });
@@ -409,7 +422,7 @@ impl GrepView {
 
     fn status_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let lines = self.rows.len();
+            let lines = self.matches;
             let files = self.files.len();
             if let Some(r) = &self.running {
                 ui.spinner();
@@ -460,7 +473,7 @@ impl GrepView {
         let roots: Vec<PathBuf> = search::split_list(&self.opts.folders)
             .map(PathBuf::from)
             .collect();
-        let all_label = format!("All files ({})", fmt_count(self.rows.len() as u64));
+        let all_label = format!("All files ({})", fmt_count(self.matches as u64));
         if ui
             .selectable_label(self.file_filter.is_none(), all_label)
             .clicked()
@@ -475,7 +488,7 @@ impl GrepView {
             |ui, range| {
                 for i in range {
                     let f = &self.files[i];
-                    let text = format!("{} ({})", display_path(&f.path, &roots), f.rows.len());
+                    let text = format!("{} ({})", display_path(&f.path, &roots), f.matches);
                     let r = ui
                         .add(egui::Button::selectable(self.file_filter == Some(i), text).truncate())
                         .on_hover_text(f.path.display().to_string());
@@ -537,13 +550,14 @@ impl GrepView {
         ui.add_space(2.0);
     }
 
-    fn export_rows(&self) -> impl Iterator<Item = (&Path, u64, &str)> {
+    fn export_rows(&self) -> impl Iterator<Item = (&Path, u64, &str, bool)> {
         self.visible_rows().map(|i| {
             let r = &self.rows[i];
             (
                 self.files[r.file].path.as_path(),
                 r.line.line_number,
                 r.line.text.as_str(),
+                r.line.context,
             )
         })
     }
@@ -595,6 +609,7 @@ impl GrepView {
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
         let highlight_bg = MATCH_BG;
         let text_color = ui.visuals().text_color();
+        let weak_color = ui.visuals().weak_text_color();
 
         let mut table = TableBuilder::new(ui)
             .striped(true)
@@ -636,7 +651,11 @@ impl GrepView {
                     } else {
                         highlighting.compiled.style_for(&r.line.text)
                     };
-                    let text_color = style.map_or(text_color, |s| s.text);
+                    let text_color = if r.line.context && style.is_none() {
+                        weak_color
+                    } else {
+                        style.map_or(text_color, |s| s.text)
+                    };
                     row.col(|ui| {
                         paint_style(ui, style);
                         let name = path.file_name().unwrap_or(path.as_os_str());
@@ -823,6 +842,7 @@ mod tests {
             line_number: 1,
             text: "an error and an error".into(),
             ranges: vec![(3, 8), (16, 21)],
+            context: false,
         };
         let job = highlighted(
             &line,

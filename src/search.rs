@@ -11,8 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
-use grep_searcher::sinks::Lossy;
-use grep_searcher::{BinaryDetection, SearcherBuilder};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::{WalkBuilder, WalkState};
 
 /// Stop collecting once this many matching lines are held, to keep memory
@@ -44,6 +43,8 @@ pub struct SearchOptions {
     pub smaller_than: String,
     /// Only files modified within this long, such as `30m`, `12h` or `7d`.
     pub modified_within: String,
+    /// Lines to show before and after each match.
+    pub context_lines: u8,
 }
 
 /// Limits on file size and age, parsed from `SearchOptions`.
@@ -139,6 +140,54 @@ pub struct LineMatch {
     pub line_number: u64,
     pub text: String,
     pub ranges: Vec<(usize, usize)>,
+    /// A line shown around a match, not a match itself.
+    pub context: bool,
+}
+
+/// Collects matching and context lines for one file.
+struct Collector<'a> {
+    matcher: &'a RegexMatcher,
+    invert: bool,
+    lines: Vec<LineMatch>,
+    lines_held: &'a AtomicU64,
+    hit_limit: &'a AtomicBool,
+    cancel: &'a AtomicBool,
+}
+
+impl Collector<'_> {
+    fn push(&mut self, line_number: Option<u64>, bytes: &[u8], context: bool) -> bool {
+        let text = String::from_utf8_lossy(bytes);
+        let text = truncate(text.trim_end_matches(['\n', '\r']), MAX_LINE_BYTES);
+        // Context lines next to inverted matches are the lines that match.
+        let ranges = if self.invert == context {
+            match_ranges(self.matcher, text)
+        } else {
+            Vec::new()
+        };
+        self.lines.push(LineMatch {
+            line_number: line_number.unwrap_or(0),
+            text: text.to_owned(),
+            ranges,
+            context,
+        });
+        if self.lines_held.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_LINES {
+            self.hit_limit.store(true, Ordering::Relaxed);
+            return false;
+        }
+        !self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+impl Sink for Collector<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _: &Searcher, m: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        Ok(self.push(m.line_number(), m.bytes(), false))
+    }
+
+    fn context(&mut self, _: &Searcher, c: &SinkContext<'_>) -> Result<bool, Self::Error> {
+        Ok(self.push(c.line_number(), c.bytes(), true))
+    }
 }
 
 #[derive(Debug)]
@@ -292,6 +341,8 @@ pub fn run(
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
             .invert_match(invert)
+            .before_context(opts.context_lines as usize)
+            .after_context(opts.context_lines as usize)
             .binary_detection(BinaryDetection::quit(0))
             .build();
 
@@ -325,30 +376,16 @@ pub fn run(
             }
 
             let path = entry.path();
-            let mut lines = Vec::new();
-            let result = searcher.search_path(
-                &matcher,
-                path,
-                Lossy(|line_number, line: &str| {
-                    let line = line.trim_end_matches(['\n', '\r']);
-                    let line = truncate(line, MAX_LINE_BYTES);
-                    let ranges = if invert {
-                        Vec::new()
-                    } else {
-                        match_ranges(&matcher, line)
-                    };
-                    lines.push(LineMatch {
-                        line_number,
-                        text: line.to_owned(),
-                        ranges,
-                    });
-                    if lines_held.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_LINES {
-                        hit_limit.store(true, Ordering::Relaxed);
-                        return Ok(false);
-                    }
-                    Ok(!progress.cancel.load(Ordering::Relaxed))
-                }),
-            );
+            let mut sink = Collector {
+                matcher: &matcher,
+                invert,
+                lines: Vec::new(),
+                lines_held: &lines_held,
+                hit_limit: &hit_limit,
+                cancel: &progress.cancel,
+            };
+            let result = searcher.search_path(&matcher, path, &mut sink);
+            let lines = sink.lines;
             progress.files_searched.fetch_add(1, Ordering::Relaxed);
             match result {
                 Err(err) => {
@@ -623,6 +660,31 @@ mod tests {
 
         o.modified_within = "abc".into();
         assert!(validate(&o).is_err());
+    }
+
+    #[test]
+    fn context_lines_surround_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let text: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        fs::write(dir.path().join("x.txt"), text).unwrap();
+        let mut o = opts(&dir, "line 5");
+        o.context_lines = 2;
+        let (files, _, _) = search(o);
+        let got: Vec<_> = files[0]
+            .lines
+            .iter()
+            .map(|l| (l.line_number, l.context, l.ranges.is_empty()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (3, true, true),
+                (4, true, true),
+                (5, false, false),
+                (6, true, true),
+                (7, true, true)
+            ]
+        );
     }
 
     #[test]
