@@ -154,6 +154,12 @@ fn read_new(
             bytes.truncate(end + 1);
             Ok(Some(bytes))
         }
+        // A whole chunk with no line break: skip it rather than read it
+        // again every second.
+        None if bytes.len() as u64 == MAX_CHUNK => {
+            state.offset += MAX_CHUNK;
+            Ok(None)
+        }
         None => Ok(None),
     }
 }
@@ -191,7 +197,9 @@ fn files(
                 && !exclude.is_some_and(|g| g.is_match(name))
                 && include.is_none_or(|g| g.is_match(name))
         })
-        .filter_map(|e| Some((e.path().to_owned(), e.metadata().ok()?.len())))
+        // Not the directory entry's size: on Windows that can lag behind a
+        // file another program still has open for writing.
+        .filter_map(|e| Some((e.path().to_owned(), std::fs::metadata(e.path()).ok()?.len())))
         .collect()
 }
 

@@ -202,7 +202,7 @@ impl Tailer {
         let _ = decoder.decode_to_string(bytes, &mut text, false);
         let mut lines: Vec<String> = text
             .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+            .map(|l| cap_line(l.strip_suffix('\r').unwrap_or(l)).to_owned())
             .collect();
         self.pending = lines.pop().unwrap_or_default();
         lines
@@ -215,6 +215,22 @@ impl Tailer {
         self.pending.clear();
         self.lines_seen = 0;
     }
+}
+
+/// Lines longer than this are cut, so a file without line breaks can't use
+/// up memory.
+pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+/// `line`, cut to at most `MAX_LINE_BYTES` at a character boundary.
+pub fn cap_line(line: &str) -> &str {
+    if line.len() <= MAX_LINE_BYTES {
+        return line;
+    }
+    let mut end = MAX_LINE_BYTES;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
 }
 
 /// Follows `path` on a background thread until `stop` is set. `notify` is
@@ -294,6 +310,57 @@ mod tests {
         assert!(t.poll().is_empty());
         append(&p, b"three\r\n");
         assert_eq!(lines(&t.poll()), [(3, "three".into(), false)]);
+    }
+
+    #[test]
+    fn endless_lines_are_cut_and_numbering_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.log");
+        fs::write(&p, "first\n").unwrap();
+        let mut t = Tailer::new(&p);
+        t.poll();
+        // Written in pieces with no newline, as a runaway logger might.
+        for _ in 0..5 {
+            append(&p, &vec![b'x'; MAX_LINE_BYTES]);
+            assert!(t.poll().is_empty());
+            assert!(t.pending.len() <= MAX_LINE_BYTES);
+        }
+        append(&p, b"\nnext\n");
+        let got = lines(&t.poll());
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, 2);
+        assert_eq!(got[0].1.len(), MAX_LINE_BYTES);
+        assert_eq!(got[1], (3, "next".into(), false));
+    }
+
+    #[test]
+    fn readers_never_lock_the_file() {
+        // A log writer must be able to keep writing, rename and delete the
+        // file while it is being followed.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.log");
+        let mut writer = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p)
+            .unwrap();
+        writer.write_all(b"one\n").unwrap();
+        let mut t = Tailer::new(&p);
+        assert_eq!(texts(&t.poll()), ["one"]);
+        writer.write_all(b"two\n").unwrap();
+        assert_eq!(texts(&t.poll()), ["two"]);
+        // Even while one of our reads has the file open (every reader
+        // uses File::open, which on Windows shares read, write and delete),
+        // the writer can keep writing, rename it and delete it.
+        let reader = File::open(&p).unwrap();
+        writer.write_all(b"three\n").unwrap();
+        drop(writer);
+        let old = dir.path().join("a.log.1");
+        fs::rename(&p, &old).unwrap();
+        fs::write(&p, "fresh\n").unwrap();
+        fs::remove_file(&old).unwrap();
+        drop(reader);
+        assert_eq!(texts(&t.poll()), ["fresh"]);
     }
 
     #[test]

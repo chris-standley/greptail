@@ -33,88 +33,167 @@ pub struct Loaded {
     pub total: u64,
 }
 
-/// Reads the lines within `WINDOW` of line `around` (1-based). UTF-16 files
-/// with a byte-order mark are decoded whole.
+/// Reads the lines within `WINDOW` of line `around` (1-based). The file is
+/// streamed, so only those lines are held in memory, and lines longer than
+/// `MAX_LINE_BYTES` are cut.
 pub fn load(
     source: &Source,
     around: u64,
     encoding: &'static encoding_rs::Encoding,
 ) -> std::io::Result<Loaded> {
-    let reader: Box<dyn Read> = match source {
-        Source::File(p) => Box::new(std::fs::File::open(p)?),
-        Source::Gz(p) => Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(
-            std::fs::File::open(p)?,
-        ))),
+    match source {
+        Source::File(p) => read_lines(BufReader::new(std::fs::File::open(p)?), around, encoding),
+        Source::Gz(p) => read_lines(
+            BufReader::new(flate2::read::MultiGzDecoder::new(BufReader::new(
+                std::fs::File::open(p)?,
+            ))),
+            around,
+            encoding,
+        ),
         Source::Zip(p, member) => {
             let mut zip = zip::ZipArchive::new(BufReader::new(std::fs::File::open(p)?))
                 .map_err(std::io::Error::other)?;
-            let mut bytes = Vec::new();
-            zip.by_name(member)
-                .map_err(std::io::Error::other)?
-                .read_to_end(&mut bytes)?;
-            Box::new(std::io::Cursor::new(bytes))
+            let entry = zip.by_name(member).map_err(std::io::Error::other)?;
+            read_lines(BufReader::new(entry), around, encoding)
         }
-    };
-    read_lines(BufReader::new(reader), around, encoding)
+    }
 }
+
+/// Lines longer than this are cut.
+const MAX_LINE_BYTES: usize = crate::tail::MAX_LINE_BYTES;
 
 fn read_lines(
     mut reader: impl BufRead,
     around: u64,
     encoding: &'static encoding_rs::Encoding,
 ) -> std::io::Result<Loaded> {
-    let keep = around.saturating_sub(WINDOW).max(1)..=around.saturating_add(WINDOW);
     let head = reader.fill_buf()?;
     let utf16 = match head {
         [0xFF, 0xFE, ..] => Some(encoding_rs::UTF_16LE),
         [0xFE, 0xFF, ..] => Some(encoding_rs::UTF_16BE),
         _ => None,
     };
+    match utf16 {
+        // Turned into UTF-8 as it streams past.
+        Some(enc) => window(
+            BufReader::new(Utf16Reader::new(reader, enc)),
+            around,
+            encoding_rs::UTF_8,
+        ),
+        None => window(reader, around, encoding),
+    }
+}
+
+/// Keeps the lines near `around` from a stream of 8-bit or UTF-8 text.
+fn window(
+    mut reader: impl BufRead,
+    around: u64,
+    encoding: &'static encoding_rs::Encoding,
+) -> std::io::Result<Loaded> {
+    let keep = around.saturating_sub(WINDOW).max(1)..=around.saturating_add(WINDOW);
     let mut out = Loaded {
         first: *keep.start(),
         ..Default::default()
     };
-    let mut push = |n: u64, text: &str| {
-        if keep.contains(&n) {
-            out.lines
-                .push(text.trim_end_matches(['\r', '\n']).to_owned());
+    let mut buf = Vec::new();
+    let mut n = 0;
+    loop {
+        buf.clear();
+        let wanted = keep.contains(&(n + 1));
+        if !next_line(&mut reader, &mut buf, wanted)? {
+            break;
         }
+        n += 1;
         out.total = n;
-    };
-    if let Some(enc) = utf16 {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
-        let (text, _) = enc.decode_with_bom_removal(&bytes);
-        for (i, line) in text.lines().enumerate() {
-            push(i as u64 + 1, line);
+        if !wanted {
+            continue;
         }
-    } else {
-        let mut buf = Vec::new();
-        let mut n = 0;
-        loop {
-            buf.clear();
-            if reader.read_until(b'\n', &mut buf)? == 0 {
-                break;
-            }
-            n += 1;
-            if keep.contains(&n) {
-                let bytes = if n == 1 {
-                    buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&buf)
-                } else {
-                    &buf
-                };
-                let text = if encoding == encoding_rs::UTF_8 {
-                    String::from_utf8_lossy(bytes)
-                } else {
-                    encoding.decode_without_bom_handling(bytes).0
-                };
-                push(n, &text);
-            } else {
-                push(n, "");
-            }
+        let mut bytes = buf.as_slice();
+        if n == 1 {
+            bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         }
+        while let [rest @ .., b'\n' | b'\r'] = bytes {
+            bytes = rest;
+        }
+        let text = if encoding == encoding_rs::UTF_8 {
+            String::from_utf8_lossy(bytes)
+        } else {
+            encoding.decode_without_bom_handling(bytes).0
+        };
+        out.lines.push(crate::tail::cap_line(&text).to_owned());
     }
     Ok(out)
+}
+
+/// Reads one line, keeping at most `MAX_LINE_BYTES` of it in `buf` (none if
+/// `keep` is false). False at the end of the input.
+fn next_line(reader: &mut impl BufRead, buf: &mut Vec<u8>, keep: bool) -> std::io::Result<bool> {
+    let mut any = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(any);
+        }
+        any = true;
+        let (take, done) = match memchr::memchr(b'\n', chunk) {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        if keep && buf.len() < MAX_LINE_BYTES {
+            let room = MAX_LINE_BYTES - buf.len();
+            buf.extend_from_slice(&chunk[..take.min(room)]);
+        }
+        reader.consume(take);
+        if done {
+            return Ok(true);
+        }
+    }
+}
+
+/// Decodes a UTF-16 stream (with its byte-order mark) to UTF-8 as it is read.
+struct Utf16Reader<R> {
+    inner: R,
+    decoder: encoding_rs::Decoder,
+    out: Vec<u8>,
+    pos: usize,
+    done: bool,
+}
+
+impl<R: BufRead> Utf16Reader<R> {
+    fn new(inner: R, enc: &'static encoding_rs::Encoding) -> Self {
+        Self {
+            inner,
+            decoder: enc.new_decoder_with_bom_removal(),
+            out: Vec::new(),
+            pos: 0,
+            done: false,
+        }
+    }
+}
+
+impl<R: BufRead> Read for Utf16Reader<R> {
+    fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+        while self.pos == self.out.len() && !self.done {
+            let src = self.inner.fill_buf()?;
+            let last = src.is_empty();
+            self.out.clear();
+            self.pos = 0;
+            self.out.resize(
+                self.decoder
+                    .max_utf8_buffer_length(src.len())
+                    .unwrap_or(src.len() * 3 + 16),
+                0,
+            );
+            let (_, read, written, _) = self.decoder.decode_to_utf8(src, &mut self.out, last);
+            self.out.truncate(written);
+            self.inner.consume(read);
+            self.done = last;
+        }
+        let n = dst.len().min(self.out.len() - self.pos);
+        dst[..n].copy_from_slice(&self.out[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
 }
 
 /// What the viewer shows: the selected match and the file around it.
@@ -357,6 +436,16 @@ mod tests {
         assert_eq!(l.lines, ["a", "b"]);
         let l = read_lines(&b"caf\xE9\n"[..], 1, encoding_rs::WINDOWS_1252).unwrap();
         assert_eq!(l.lines, ["café"]);
+    }
+
+    #[test]
+    fn endless_lines_are_cut() {
+        let mut text = vec![b'x'; MAX_LINE_BYTES * 3];
+        text.extend_from_slice(b"\nnext\n");
+        let l = read_lines(&text[..], 1, encoding_rs::UTF_8).unwrap();
+        assert_eq!(l.total, 2);
+        assert_eq!(l.lines[0].len(), MAX_LINE_BYTES);
+        assert_eq!(l.lines[1], "next");
     }
 
     #[test]

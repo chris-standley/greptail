@@ -18,6 +18,9 @@ use ignore::{WalkBuilder, WalkState};
 /// bounded when a pattern matches nearly everything.
 pub const MAX_LINES: u64 = 1_000_000;
 
+/// Most memory one file's search may use for its buffer (the longest line).
+const SEARCH_HEAP_LIMIT: usize = 64 * 1024 * 1024;
+
 /// Lines longer than this are cut when stored for display.
 const MAX_LINE_BYTES: usize = 4096;
 
@@ -461,6 +464,9 @@ fn build_searcher(opts: &SearchOptions, context: usize) -> Searcher {
         .before_context(context)
         .after_context(context)
         .binary_detection(BinaryDetection::quit(0))
+        // A file with no line breaks can't make the search hold it all in
+        // memory; such a file is reported as unreadable instead.
+        .heap_limit(Some(SEARCH_HEAP_LIMIT))
         .encoding(
             Some(crate::encoding::for_label(&opts.encoding))
                 .filter(|e| *e != encoding_rs::UTF_8)
@@ -826,6 +832,18 @@ mod tests {
             .flat_map(|f| &f.lines)
             .map(|l| (l.line_number, l.text.clone(), l.context))
             .collect()
+    }
+
+    #[test]
+    fn a_file_without_line_breaks_is_not_held_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut big = b"ERROR ".to_vec();
+        big.resize(SEARCH_HEAP_LIMIT + 1024 * 1024, b'x');
+        fs::write(dir.path().join("huge.log"), &big).unwrap();
+        fs::write(dir.path().join("small.log"), "ERROR here\n").unwrap();
+        let (files, errors, _) = search(opts(&dir, "error"));
+        assert_eq!(names(&files), ["small.log"]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 
     #[test]
