@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tail: a numbered log such as `app.log.3` moves on to `app.log.4` (or any
+  higher number) when that becomes the newest file. Logs renamed to `.0` and
+  started again were already followed; this is now tested.
 - CI: pull requests and pushes to main run only the Linux checks (now also
   linting the Windows and macOS code); the Windows and macOS builds run for
   release tags or when started by hand, to save Actions minutes.

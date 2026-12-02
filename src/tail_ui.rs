@@ -53,6 +53,9 @@ struct Watch {
     last_scan: std::time::Instant,
     /// Files switched to since opening.
     switches: u32,
+    /// Opened as a numbered log (`app.log.3`): only move on to a newer file
+    /// with a higher number, so opening an old archive doesn't jump away.
+    auto: bool,
 }
 
 struct Tab {
@@ -106,8 +109,35 @@ impl Tab {
             ctx: ctx.clone(),
             last_scan: std::time::Instant::now(),
             switches: 0,
+            auto: false,
         });
         Ok(tab)
+    }
+
+    /// A file tab. A numbered log such as `app.log.3` also follows on to
+    /// `app.log.4` when that becomes the newest file.
+    fn open_file(path: PathBuf, encoding: &str, ctx: &egui::Context) -> Self {
+        let mut tab = Self::open(path.clone(), encoding, ctx);
+        let rotation = crate::newest::rotation_pattern(&path)
+            .and_then(|p| Some((crate::newest::matcher(&p).ok()?, p)));
+        if let (Some((matcher, pattern)), Some(dir)) = (rotation, path.parent()) {
+            tab.watch = Some(Watch {
+                dir: dir.to_path_buf(),
+                pattern,
+                matcher,
+                encoding: encoding.to_owned(),
+                ctx: ctx.clone(),
+                last_scan: std::time::Instant::now(),
+                switches: 0,
+                auto: true,
+            });
+        }
+        tab
+    }
+
+    /// A tab opened as a file, rather than "newest in folder".
+    fn is_file_tab(&self) -> bool {
+        !self.is_merged() && self.watch.as_ref().is_none_or(|w| w.auto)
     }
 
     /// For a "newest in folder" tab, switches to a newer file if one has
@@ -125,6 +155,13 @@ impl Tab {
         };
         if newest == self.path {
             return;
+        }
+        if w.auto {
+            let number = crate::newest::rotation_number;
+            match (number(&newest), number(&self.path)) {
+                (Some(new), Some(old)) if new > old => {}
+                _ => return,
+            }
         }
         w.switches += 1;
         let source = file_source(&newest, &w.encoding, &w.ctx);
@@ -214,7 +251,7 @@ impl Tab {
         if self.is_merged() {
             return "All files".into();
         }
-        if let Some(w) = &self.watch {
+        if let Some(w) = self.watch.as_ref().filter(|w| !w.auto) {
             return format!("Newest {}", w.pattern);
         }
         self.path
@@ -292,7 +329,7 @@ impl TailView {
     pub fn open_paths(&self) -> Vec<PathBuf> {
         self.tabs
             .iter()
-            .filter(|t| !t.is_merged() && t.watch.is_none())
+            .filter(|t| t.is_file_tab())
             .map(|t| t.path.clone())
             .collect()
     }
@@ -302,6 +339,7 @@ impl TailView {
         self.tabs
             .iter()
             .filter_map(|t| t.watch.as_ref())
+            .filter(|w| !w.auto)
             .map(|w| (w.dir.clone(), w.pattern.clone()))
             .collect()
     }
@@ -317,7 +355,7 @@ impl TailView {
         if let Some(i) = self.tabs.iter().position(|t| {
             t.watch
                 .as_ref()
-                .is_some_and(|w| w.dir == dir && w.pattern == pattern)
+                .is_some_and(|w| !w.auto && w.dir == dir && w.pattern == pattern)
         }) {
             self.active = i;
             return Ok(());
@@ -348,7 +386,7 @@ impl TailView {
         if let Some(i) = self
             .tabs
             .iter()
-            .position(|t| !t.is_merged() && t.watch.is_none() && t.path == path)
+            .position(|t| t.is_file_tab() && t.path == path)
         {
             self.active = i;
             return;
@@ -356,7 +394,7 @@ impl TailView {
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path.clone());
         self.recent.truncate(RECENT_LEN);
-        self.tabs.push(Tab::open(path, &self.encoding, ctx));
+        self.tabs.push(Tab::open_file(path, &self.encoding, ctx));
         self.active = self.tabs.len() - 1;
     }
 
@@ -802,6 +840,19 @@ impl TailView {
                 ui.label(format!(
                     "New lines from {} files, oldest at the top",
                     self.tabs.len() - 1
+                ));
+            } else if let Some(w) = tab.watch.as_ref().filter(|w| w.auto) {
+                ui.label(tab.path.display().to_string());
+                ui.separator();
+                ui.weak(match w.switches {
+                    0 => "moves on to the next numbered file when it starts".to_owned(),
+                    1 => "moved on to a newer numbered file once".to_owned(),
+                    n => format!("moved on to a newer numbered file {n} times"),
+                })
+                .on_hover_text(format!(
+                    "Follows {} in {}",
+                    w.pattern,
+                    w.dir.display()
                 ));
             } else if let Some(w) = &tab.watch {
                 ui.label(format!(
