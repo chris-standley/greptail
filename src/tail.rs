@@ -41,6 +41,8 @@ pub enum Update {
 pub struct Tailer {
     path: PathBuf,
     initial_bytes: u64,
+    /// Used when the file has no UTF-16 byte-order mark.
+    fallback: &'static Encoding,
     offset: u64,
     fingerprint: Vec<u8>,
     decoder: Option<Decoder>,
@@ -60,6 +62,7 @@ impl Tailer {
         Self {
             path: path.into(),
             initial_bytes,
+            fallback: UTF_8,
             offset: 0,
             fingerprint: Vec::new(),
             decoder: None,
@@ -68,6 +71,12 @@ impl Tailer {
             started: false,
             failing: false,
         }
+    }
+
+    /// Decodes files without a UTF-16 byte-order mark as `encoding`.
+    pub fn with_encoding(mut self, encoding: &'static Encoding) -> Self {
+        self.fallback = encoding;
+        self
     }
 
     /// Reads whatever was added since the last call.
@@ -109,7 +118,7 @@ impl Tailer {
             let (encoding, utf16) = match head.as_slice() {
                 [0xFF, 0xFE, ..] => (UTF_16LE, true),
                 [0xFE, 0xFF, ..] => (UTF_16BE, true),
-                _ => (UTF_8, false),
+                _ => (self.fallback, false),
             };
             self.decoder = Some(Encoding::new_decoder_with_bom_removal(encoding));
             if initial && !utf16 && len > self.initial_bytes {
@@ -212,11 +221,12 @@ impl Tailer {
 /// called after each batch of updates is sent.
 pub fn spawn(
     path: &Path,
+    encoding: &'static Encoding,
     stop: Arc<AtomicBool>,
     tx: Sender<Update>,
     notify: impl Fn() + Send + 'static,
 ) {
-    let mut tailer = Tailer::new(path);
+    let mut tailer = Tailer::new(path).with_encoding(encoding);
     std::thread::spawn(move || {
         while !stop.load(Ordering::Relaxed) {
             let updates = tailer.poll();
@@ -356,6 +366,15 @@ mod tests {
         }
         append(&p, &more);
         assert_eq!(texts(&t.poll()), ["again"]);
+    }
+
+    #[test]
+    fn legacy_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.log");
+        fs::write(&p, b"caf\xe9 cr\xe8me\n").unwrap();
+        let mut t = Tailer::new(&p).with_encoding(encoding_rs::WINDOWS_1252);
+        assert_eq!(texts(&t.poll()), ["café crème"]);
     }
 
     #[test]

@@ -47,6 +47,9 @@ pub struct SearchOptions {
     pub context_lines: u8,
     /// Also search inside .gz and .zip files.
     pub archives: bool,
+    /// Encoding label for files without a byte-order mark; empty means UTF-8.
+    #[serde(skip)]
+    pub encoding: String,
 }
 
 /// Limits on file size and age, parsed from `SearchOptions`.
@@ -394,6 +397,11 @@ pub fn run(
             .before_context(opts.context_lines as usize)
             .after_context(opts.context_lines as usize)
             .binary_detection(BinaryDetection::quit(0))
+            .encoding(
+                Some(crate::encoding::for_label(&opts.encoding))
+                    .filter(|e| *e != encoding_rs::UTF_8)
+                    .and_then(|e| grep_searcher::Encoding::new(e.name()).ok()),
+            )
             .build();
 
         Box::new(move |entry| {
@@ -706,6 +714,19 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].lines[0].text, "ERROR utf16");
         assert_eq!(files[0].lines[0].line_number, 2);
+    }
+
+    #[test]
+    fn legacy_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("x.txt"), b"caf\xe9 ERROR\n").unwrap();
+        let mut o = opts(&dir, "café");
+        let (files, _, _) = search(o.clone());
+        assert!(files.is_empty(), "not found when read as UTF-8");
+        o.encoding = "windows-1252".into();
+        let (files, _, _) = search(o);
+        assert_eq!(files[0].lines[0].text, "café ERROR");
+        assert_eq!(files[0].lines[0].ranges, [(0, 5)]);
     }
 
     #[test]
