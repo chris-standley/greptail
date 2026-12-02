@@ -16,6 +16,15 @@ const TAIL_RECENT_KEY: &str = "tail_recent";
 const MODE_KEY: &str = "mode";
 const EDITOR_KEY: &str = "editor_command";
 const ENCODING_KEY: &str = "encoding";
+const ZOOM_KEY: &str = "zoom";
+
+/// Text size steps offered in Settings, as zoom factors.
+const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
+
+#[cfg(target_os = "macos")]
+const MOD: &str = "Cmd";
+#[cfg(not(target_os = "macos"))]
+const MOD: &str = "Ctrl";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Mode {
@@ -29,6 +38,8 @@ pub struct GreptailApp {
     editor: String,
     /// Encoding label for files without a byte-order mark.
     encoding: String,
+    /// Zoom factor (text and controls), changed in Settings or with Ctrl/Cmd +/-.
+    zoom: f32,
     settings_open: bool,
     grep: GrepView,
     tail: TailView,
@@ -70,9 +81,15 @@ impl GreptailApp {
         let editor: String = storage
             .and_then(|s| eframe::get_value(s, EDITOR_KEY))
             .unwrap_or_default();
+        let zoom: f32 = storage
+            .and_then(|s| eframe::get_value(s, ZOOM_KEY))
+            .filter(|z: &f32| (0.5..=4.0).contains(z))
+            .unwrap_or(1.0);
+        cc.egui_ctx.set_zoom_factor(zoom);
         Self {
             mode,
             editor,
+            zoom,
             settings_open: false,
             grep: {
                 let mut grep = GrepView::new(opts, history);
@@ -126,6 +143,7 @@ impl eframe::App for GreptailApp {
             self.settings_window(ui.ctx());
         }
         crate::system::set_editor(&self.editor);
+        self.zoom = ui.ctx().zoom_factor();
         self.grep.encoding.clone_from(&self.encoding);
         self.tail.encoding.clone_from(&self.encoding);
         crate::system::error_window(ui.ctx());
@@ -143,6 +161,7 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, MODE_KEY, &self.mode);
         eframe::set_value(storage, EDITOR_KEY, &self.editor);
         eframe::set_value(storage, ENCODING_KEY, &self.encoding);
+        eframe::set_value(storage, ZOOM_KEY, &self.zoom);
     }
 }
 
@@ -181,6 +200,39 @@ impl GreptailApp {
                         }
                     });
                 }
+
+                ui.separator();
+                ui.strong("Text size");
+                ui.horizontal(|ui| {
+                    let zoom = ctx.zoom_factor();
+                    let smaller = ZOOM_STEPS.iter().rev().find(|&&z| z < zoom - 0.01);
+                    let larger = ZOOM_STEPS.iter().find(|&&z| z > zoom + 0.01);
+                    if ui
+                        .add_enabled(smaller.is_some(), egui::Button::new("Smaller"))
+                        .clicked()
+                        && let Some(&z) = smaller
+                    {
+                        ctx.set_zoom_factor(z);
+                    }
+                    ui.label(format!("{:.0}%", zoom * 100.0));
+                    if ui
+                        .add_enabled(larger.is_some(), egui::Button::new("Larger"))
+                        .clicked()
+                        && let Some(&z) = larger
+                    {
+                        ctx.set_zoom_factor(z);
+                    }
+                    if ui
+                        .add_enabled((zoom - 1.0).abs() > 0.01, egui::Button::new("Reset"))
+                        .clicked()
+                    {
+                        ctx.set_zoom_factor(1.0);
+                    }
+                });
+                ui.weak(format!(
+                    "{} + and {} − also change it; {} 0 resets.",
+                    MOD, MOD, MOD
+                ));
 
                 ui.separator();
                 ui.strong("Text encoding");
