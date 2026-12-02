@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- CI: pull requests and pushes to main run only the Linux checks (now also
+  linting the Windows and macOS code); the Windows and macOS builds run for
+  release tags or when started by hand, to save Actions minutes.
+- Highlighting rules: Export… to a `.greptail-rules` file and Import… to add
+  rules from one, so a team can share the same colours and alerts.
+- Grep: right-click a result or a file > Follow in Tail opens it in Tail.
+- Settings: choose the alert sound (Windows system sounds, or macOS's
+  built-in sounds) and play it with Test.
 - Grep: List files without a match shows the text files that don't contain
   the text, instead of matching lines.
 - Tail: Newest in folder… follows the newest file matching a pattern in a

@@ -17,6 +17,7 @@ grep-searcher = "0.1"
 ignore = "0.4"
 memchr = "2"
 rfd = "0.18"
+ron = "0.12"
 serde = { version = "1.0.229", features = ["derive"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate64"] }
 

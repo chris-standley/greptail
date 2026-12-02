@@ -24,11 +24,14 @@ encoding** used for files without a byte-order mark: UTF-8 by default, or a
 Windows code page (Western, Central European, Cyrillic, Greek, Turkish),
 Shift_JIS, GBK, Big5 or EUC-KR for older logs.
 
+**Alert sound** picks the sound for Alert rules (Windows system sounds, or
+the built-in macOS sounds such as Ping or Glass); **Test** plays it.
+
 **Text size** makes all text and controls smaller or larger (75% to 250%).
 Ctrl + and Ctrl − (Cmd on a Mac) do the same anywhere, and Ctrl 0 resets.
 
 Settings (search options, history, highlighting rules, open tail files,
-editor, encoding, text size, window size) are saved in the user's application data folder:
+editor, encoding, text size, alert sound, window size) are saved in the user's application data folder:
 `%APPDATA%\Greptail\data` on Windows and
 `~/Library/Application Support/Greptail` on macOS.
 
@@ -39,9 +42,12 @@ example on a USB stick or a shared tools folder.
 
 ## Download
 
-Every push to `main` and every pull request builds both platforms in GitHub
-Actions; the binaries are attached to the workflow run as artifacts. Tagging a
-commit `vX.Y.Z` publishes a GitHub release with both files.
+To get the latest build, open **Actions > Build > Run workflow** on GitHub and
+run it on `main`; the Windows and macOS files are attached to that run as
+artifacts. Tagging a commit `vX.Y.Z` builds both and publishes a GitHub
+release with them. Pull requests and pushes to `main` only run the Linux
+checks (tests, plus lint for the Windows and macOS code) to save Actions
+minutes.
 
 ## Building from source
 
@@ -79,10 +85,14 @@ cargo run --release
   Finder/Explorer.
 - **Highlighting rules** (the *Highlighting…* button) colour whole lines that
   match a text or regex. The first matching rule wins.
+  **Export…** saves them to a `.greptail-rules` file to share with the team;
+  **Import…** adds the rules from such a file, skipping ones you already have.
 - Sort the file list by name, most matches, or newest first (the menu above
   the list).
 - **List files without a match** lists the text files that don't contain the
   text at all (binary files are skipped), ready to copy or save from Export.
+- Right-click a result or a file in the list > **Follow in Tail** to watch that
+  file grow.
 - **Within results** narrows the table to the lines that contain a text or
   regex (or don't) without searching again.
 - **Export** the shown results (all files or the file selected in the list,

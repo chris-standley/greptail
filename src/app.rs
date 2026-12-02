@@ -21,6 +21,7 @@ const MODE_KEY: &str = "mode";
 const EDITOR_KEY: &str = "editor_command";
 const ENCODING_KEY: &str = "encoding";
 const ZOOM_KEY: &str = "zoom";
+const SOUND_KEY: &str = "alert_sound";
 
 /// Text size steps offered in Settings, as zoom factors.
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
@@ -44,6 +45,8 @@ pub struct GreptailApp {
     encoding: String,
     /// Zoom factor (text and controls), changed in Settings or with Ctrl/Cmd +/-.
     zoom: f32,
+    /// Alert sound id from `sound::CHOICES`; empty means the default.
+    sound: String,
     settings_open: bool,
     grep: GrepView,
     tail: TailView,
@@ -103,10 +106,14 @@ impl GreptailApp {
             .filter(|z: &f32| (0.5..=4.0).contains(z))
             .unwrap_or(1.0);
         cc.egui_ctx.set_zoom_factor(zoom);
+        let sound: String = storage
+            .and_then(|s| eframe::get_value(s, SOUND_KEY))
+            .unwrap_or_default();
         Self {
             mode,
             editor,
             zoom,
+            sound,
             settings_open: false,
             grep: {
                 let mut grep = GrepView::new(opts, history);
@@ -162,10 +169,15 @@ impl eframe::App for GreptailApp {
             Mode::Grep => self.grep.ui(ui, &mut self.highlighting),
             Mode::Tail => self.tail.ui(ui, &mut self.highlighting),
         }
+        if let Some(path) = self.grep.follow_request.take() {
+            self.tail.open(path, ui.ctx());
+            self.mode = Mode::Tail;
+        }
         if self.settings_open {
             self.settings_window(ui.ctx());
         }
         crate::system::set_editor(&self.editor);
+        crate::sound::set_sound(&self.sound);
         self.zoom = ui.ctx().zoom_factor();
         self.grep.encoding.clone_from(&self.encoding);
         self.tail.encoding.clone_from(&self.encoding);
@@ -189,6 +201,7 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, EDITOR_KEY, &self.editor);
         eframe::set_value(storage, ENCODING_KEY, &self.encoding);
         eframe::set_value(storage, ZOOM_KEY, &self.zoom);
+        eframe::set_value(storage, SOUND_KEY, &self.sound);
     }
 }
 
@@ -260,6 +273,39 @@ impl GreptailApp {
                     "{} + and {} − also change it; {} 0 resets.",
                     MOD, MOD, MOD
                 ));
+
+                ui.separator();
+                ui.strong("Alert sound");
+                ui.label(
+                    "Played when a new line in Tail matches a highlighting rule marked \
+                     Alert, at most once a second.",
+                );
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("alert_sound")
+                        .width(260.0)
+                        .selected_text(crate::sound::label(&self.sound))
+                        .show_ui(ui, |ui| {
+                            for (id, label) in crate::sound::CHOICES {
+                                if ui
+                                    .selectable_value(&mut self.sound, (*id).to_owned(), *label)
+                                    .clicked()
+                                {
+                                    crate::sound::set_sound(id);
+                                    crate::sound::test();
+                                }
+                            }
+                        });
+                    if ui.button("Test").clicked() {
+                        crate::sound::set_sound(&self.sound);
+                        crate::sound::test();
+                    }
+                });
+                if cfg!(target_os = "windows") {
+                    ui.weak(
+                        "Uses the sounds set in Windows Sound settings; if a sound is set \
+                         to (None) there, nothing plays.",
+                    );
+                }
 
                 ui.separator();
                 ui.strong("Text encoding");

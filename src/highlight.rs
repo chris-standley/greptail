@@ -119,9 +119,49 @@ impl Compiled {
     }
 }
 
+/// Rules as text for sharing (RON), as written by Export.
+pub fn rules_to_string(rules: &[Rule]) -> String {
+    ron::ser::to_string_pretty(rules, ron::ser::PrettyConfig::default()).unwrap_or_default()
+}
+
+/// Reads rules written by `rules_to_string`.
+pub fn rules_from_str(text: &str) -> Result<Vec<Rule>, String> {
+    ron::from_str(text).map_err(|e| format!("Not a Greptail rules file: {e}"))
+}
+
+/// Adds `new` rules that aren't already in `rules`. Returns how many were added.
+pub fn merge_rules(rules: &mut Vec<Rule>, new: Vec<Rule>) -> usize {
+    let mut added = 0;
+    for rule in new {
+        if !rules.contains(&rule) {
+            rules.push(rule);
+            added += 1;
+        }
+    }
+    added
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_round_trip_and_merge() {
+        let mut rules = Rule::defaults();
+        let text = rules_to_string(&rules);
+        assert_eq!(rules_from_str(&text).unwrap(), rules);
+        assert!(rules_from_str("not rules").is_err());
+
+        let extra = Rule {
+            pattern: "timeout".into(),
+            alert: true,
+            ..Default::default()
+        };
+        let mut incoming = Rule::defaults();
+        incoming.push(extra.clone());
+        assert_eq!(merge_rules(&mut rules, incoming), 1);
+        assert_eq!(rules.last(), Some(&extra));
+    }
 
     #[test]
     fn first_matching_rule_wins() {
