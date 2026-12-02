@@ -17,7 +17,22 @@ redistributable. Copy it to a server or a USB stick and run it.
   right-click it and choose **Open**, or run
   `xattr -dr com.apple.quarantine Greptail.app`.
 
-## Settings and portable mode
+## Safe on live servers, fine with huge files
+
+- **Never gets in a logger's way.** Greptail only reads. Files are opened
+  with full sharing (on Windows: read, write and delete), so the program
+  writing a log can keep writing, rename it, or delete it while Greptail is
+  reading it. Followed files are opened for each read and closed straight
+  after, never held open, and files are never memory-mapped.
+- **Huge files are streamed, never loaded whole.** Searching reads each file
+  through a small buffer; Tail starts from the last 64 MB and counts the
+  lines before it as it goes; the viewer keeps only the lines around the
+  match. Line numbers stay right in multi-GB files.
+- **Runaway lines can't use up memory.** A line is kept up to 1 MB in Tail
+  and the viewer; a file with no line breaks at all is skipped by a search
+  (and listed as unreadable) rather than read into memory.
+
+
 
 **Settings…** (top right) holds the editor command and the **text
 encoding** used for files without a byte-order mark: UTF-8 by default, or a

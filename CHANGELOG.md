@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Live searches on Windows now see new lines in logs another program still
+  has open (the size is asked of the file, not the folder listing).
+- Safety on production logs and huge files: Tail and the viewer cut lines
+  at 1 MB; the viewer streams UTF-16 files and .zip members instead of
+  reading them whole; a search gives up on a file with a line over 64 MB
+  instead of holding it; live searches skip over a 64 MB run with no line
+  break instead of re-reading it. Tests check that a writer can keep
+  writing, rename and delete a file while it is open for reading.
 - Search form reordered top-down: folder (with Include subfolders and
   Search inside .gz and .zip next to it), file names, size and date (folded
   away by default), then the search text and its options.

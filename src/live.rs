@@ -154,6 +154,12 @@ fn read_new(
             bytes.truncate(end + 1);
             Ok(Some(bytes))
         }
+        // A whole chunk with no line break: skip it rather than read it
+        // again every second.
+        None if bytes.len() as u64 == MAX_CHUNK => {
+            state.offset += MAX_CHUNK;
+            Ok(None)
+        }
         None => Ok(None),
     }
 }
