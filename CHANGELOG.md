@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shortcuts: Ctrl/Cmd+F goes to the Grep search box or the Tail Find box;
+  F5 searches again; Esc stops a search. README lists every shortcut.
 - Grep: "Within results" narrows the table to lines that contain a text or
   regex, or that don't, without searching again. Export, arrow keys and the
   status bar ("N lines shown") follow it.
