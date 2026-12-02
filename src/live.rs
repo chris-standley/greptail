@@ -191,7 +191,9 @@ fn files(
                 && !exclude.is_some_and(|g| g.is_match(name))
                 && include.is_none_or(|g| g.is_match(name))
         })
-        .filter_map(|e| Some((e.path().to_owned(), e.metadata().ok()?.len())))
+        // Not the directory entry's size: on Windows that can lag behind a
+        // file another program still has open for writing.
+        .filter_map(|e| Some((e.path().to_owned(), std::fs::metadata(e.path()).ok()?.len())))
         .collect()
 }
 
