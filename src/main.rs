@@ -5,6 +5,7 @@ mod app;
 mod export;
 mod grep_ui;
 mod highlight;
+mod portable;
 mod rules_ui;
 mod search;
 mod sound;
@@ -18,6 +19,7 @@ fn main() -> eframe::Result<()> {
             .with_title("Greptail")
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size([500.0, 300.0]),
+        persistence_path: portable::settings_path(),
         ..Default::default()
     };
     eframe::run_native(

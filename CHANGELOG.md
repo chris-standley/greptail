@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Portable mode: put an empty `greptail.ron` next to the app and settings
+  are kept there instead of the user profile.
 - Tail: follow several files at once in tabs, opened with Open file… or by
   dropping files on the window. New lines appear within a quarter second and
   the view follows the end. Handles truncated and replaced (rotated) files,
