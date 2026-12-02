@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settings: choose the text encoding for files without a byte-order mark
+  (UTF-8, Windows code pages 1250-1254, Shift_JIS, GBK, Big5, EUC-KR), for
+  both Grep and Tail.
 - Settings window with an editor command (e.g. `code -g {file}:{line}`).
   Double-click a line, or right-click > Open in editor at line N, to open
   the file at that line in Grep and Tail.

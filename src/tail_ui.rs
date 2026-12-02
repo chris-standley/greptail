@@ -43,11 +43,17 @@ struct Tab {
 }
 
 impl Tab {
-    fn open(path: PathBuf, ctx: &egui::Context) -> Self {
+    fn open(path: PathBuf, encoding: &str, ctx: &egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let ctx = ctx.clone();
-        tail::spawn(&path, stop.clone(), tx, move || ctx.request_repaint());
+        tail::spawn(
+            &path,
+            crate::encoding::for_label(encoding),
+            stop.clone(),
+            tx,
+            move || ctx.request_repaint(),
+        );
         Self {
             path,
             lines: LineBuffer::default(),
@@ -108,6 +114,8 @@ impl Drop for Tab {
 pub struct TailView {
     tabs: Vec<Tab>,
     active: usize,
+    /// Encoding label for files without a byte-order mark, from Settings.
+    pub encoding: String,
     find: SearchOptions,
     /// `find` compiled, and the options it was compiled from.
     find_matcher: Option<(SearchOptions, Result<RegexMatcher, String>)>,
@@ -125,7 +133,7 @@ impl TailView {
             self.active = i;
             return;
         }
-        self.tabs.push(Tab::open(path, ctx));
+        self.tabs.push(Tab::open(path, &self.encoding, ctx));
         self.active = self.tabs.len() - 1;
     }
 

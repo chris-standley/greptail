@@ -90,6 +90,8 @@ struct Running {
 pub struct GrepView {
     pub opts: SearchOptions,
     pub history: History,
+    /// Encoding label for files without a byte-order mark, from Settings.
+    pub encoding: String,
     files: Vec<FileEntry>,
     rows: Vec<Row>,
     /// Matching lines across all files, not counting context lines.
@@ -123,6 +125,7 @@ impl GrepView {
         }
         self.form_error = None;
         self.history.record(&self.opts);
+        self.opts.encoding = self.encoding.clone();
         self.files.clear();
         self.rows.clear();
         self.matches = 0;

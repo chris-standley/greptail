@@ -14,6 +14,7 @@ const RULES_KEY: &str = "highlight_rules";
 const TAIL_FILES_KEY: &str = "tail_files";
 const MODE_KEY: &str = "mode";
 const EDITOR_KEY: &str = "editor_command";
+const ENCODING_KEY: &str = "encoding";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Mode {
@@ -25,6 +26,8 @@ pub struct GreptailApp {
     mode: Mode,
     /// Command that opens a file at a line, e.g. `code -g {file}:{line}`.
     editor: String,
+    /// Encoding label for files without a byte-order mark.
+    encoding: String,
     settings_open: bool,
     grep: GrepView,
     tail: TailView,
@@ -49,7 +52,11 @@ impl GreptailApp {
         let mode = storage
             .and_then(|s| eframe::get_value(s, MODE_KEY))
             .unwrap_or(Mode::Grep);
+        let encoding: String = storage
+            .and_then(|s| eframe::get_value(s, ENCODING_KEY))
+            .unwrap_or_default();
         let mut tail = TailView::default();
+        tail.encoding.clone_from(&encoding);
         let tail_files: Vec<PathBuf> = storage
             .and_then(|s| eframe::get_value(s, TAIL_FILES_KEY))
             .unwrap_or_default();
@@ -63,7 +70,12 @@ impl GreptailApp {
             mode,
             editor,
             settings_open: false,
-            grep: GrepView::new(opts, history),
+            grep: {
+                let mut grep = GrepView::new(opts, history);
+                grep.encoding.clone_from(&encoding);
+                grep
+            },
+            encoding,
             tail,
             highlighting: Highlighting::new(rules),
         }
@@ -110,6 +122,8 @@ impl eframe::App for GreptailApp {
             self.settings_window(ui.ctx());
         }
         crate::system::set_editor(&self.editor);
+        self.grep.encoding.clone_from(&self.encoding);
+        self.tail.encoding.clone_from(&self.encoding);
         crate::system::error_window(ui.ctx());
         if self.highlighting.editor_open {
             self.highlighting.editor(ui.ctx());
@@ -123,6 +137,7 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, TAIL_FILES_KEY, &self.tail.open_paths());
         eframe::set_value(storage, MODE_KEY, &self.mode);
         eframe::set_value(storage, EDITOR_KEY, &self.editor);
+        eframe::set_value(storage, ENCODING_KEY, &self.encoding);
     }
 }
 
@@ -161,6 +176,23 @@ impl GreptailApp {
                         }
                     });
                 }
+
+                ui.separator();
+                ui.strong("Text encoding");
+                ui.label(
+                    "How to read files that have no byte-order mark. UTF-16 files with a \
+                     byte-order mark are always read correctly. Applies to new searches \
+                     and to files opened in Tail from now on.",
+                );
+                egui::ComboBox::from_id_salt("encoding")
+                    .width(300.0)
+                    .selected_text(crate::encoding::display_name(&self.encoding))
+                    .show_ui(ui, |ui| {
+                        for (label, name) in crate::encoding::CHOICES {
+                            let label = if *label == "utf-8" { "" } else { label };
+                            ui.selectable_value(&mut self.encoding, label.to_owned(), *name);
+                        }
+                    });
             });
         self.settings_open = open;
     }
