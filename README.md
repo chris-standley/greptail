@@ -219,12 +219,15 @@ the viewer so the results fill the tab; the choice is remembered.
   older numbered file doesn't jump to a newer one that is already there.
 - Big files: only the last 64 MB is loaded at first, and at most 1,000,000
   lines are kept per file; line numbers stay correct.
+- **Find, filter and jump to** (above the lines) unfolds the row with
+  Find, Filter and Jump to line; it is folded away until you need it, and
+  Ctrl+F or Ctrl+G unfold it too. It stays open while a filter is in use.
 - **Filter** a file down to the lines that contain a text or regex, or to
   the lines that don't. New lines are filtered as they arrive.
 - **All files** interleaves new lines from every followed file as they
   arrive, with a File column (closed, it comes back with the All files
   button). Filter, Find, highlighting and double-click work there too.
-- **Line** (Ctrl+G) jumps to a line number.
+- **Jump to line** (Ctrl+G) goes to a line number.
 - **Find** jumps to the next/previous matching line (Enter or F3, with Shift
   to go back) and highlights the matches. Finding turns Follow off so the
   view stays put.

@@ -202,7 +202,6 @@ impl GreptailApp {
             }
         }
         self.search = self.search.min(self.searches.len().saturating_sub(1));
-        ui.add_space(4.0);
     }
 
     /// The tab buttons and +. Returns a tab to close.
@@ -210,36 +209,21 @@ impl GreptailApp {
         let mut close = None;
         for (i, g) in self.searches.iter().enumerate() {
             let shown = self.search == i;
+            let alert = g.has_alert() && !shown;
             let mut text = egui::RichText::new(g.tab_name());
-            if g.has_alert() && !shown {
-                text = text
-                    .color(egui::Color32::WHITE)
-                    .background_color(egui::Color32::from_rgb(170, 30, 30));
-            } else if g.has_new_lines() && !shown {
+            if alert {
+                text = text.color(egui::Color32::WHITE);
+            } else if shown {
+                text = text.color(ui.visuals().strong_text_color());
+            } else if g.has_new_lines() {
                 text = text.strong();
             }
-            let r = ui
-                .selectable_label(shown, text)
-                .on_hover_text(g.tab_hover());
-            if r.clicked() {
-                self.search = i;
+            match tab(ui, text, shown, alert, &g.tab_hover()) {
+                TabClick::Select => self.search = i,
+                TabClick::Close => close = Some(i),
+                TabClick::None => {}
             }
-            if r.middle_clicked() {
-                close = Some(i);
-            }
-            r.context_menu(|ui| {
-                if ui.button("Close").clicked() {
-                    close = Some(i);
-                }
-            });
-            if ui
-                .add(egui::Button::new("×").small().frame(false))
-                .on_hover_text(format!("Close ({MOD}+W)"))
-                .clicked()
-            {
-                close = Some(i);
-            }
-            ui.add_space(6.0);
+            ui.add_space(2.0);
         }
         if ui
             .add(egui::Button::new(egui::RichText::new("+").size(16.0)).frame(false))
@@ -285,6 +269,108 @@ impl GreptailApp {
     }
 }
 
+enum TabClick {
+    None,
+    Select,
+    Close,
+}
+
+/// A tab: a box with rounded top corners, joined to the page below when
+/// it is the one shown, with its own close button.
+fn tab(ui: &mut egui::Ui, text: egui::RichText, shown: bool, alert: bool, hover: &str) -> TabClick {
+    let v = ui.visuals().clone();
+    let fill = if alert {
+        egui::Color32::from_rgb(170, 30, 30)
+    } else if shown {
+        v.panel_fill
+    } else if v.dark_mode {
+        v.faint_bg_color
+    } else {
+        v.widgets.inactive.bg_fill
+    };
+    let stroke = if shown {
+        v.widgets.noninteractive.bg_stroke
+    } else {
+        egui::Stroke::NONE
+    };
+    let mut click = TabClick::None;
+    let frame = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius {
+            nw: 6,
+            ne: 6,
+            sw: 0,
+            se: 0,
+        })
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 4,
+            top: 5,
+            bottom: 5,
+        });
+    let r = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(text)
+                        .selectable(false)
+                        .sense(egui::Sense::empty()),
+                );
+                if ui
+                    .add(egui::Button::new("×").small().frame(false))
+                    .on_hover_text(format!("Close ({MOD}+W)"))
+                    .clicked()
+                {
+                    click = TabClick::Close;
+                }
+            });
+        });
+    });
+    let rect = r.response.rect;
+    let resp = r.response.on_hover_text(hover);
+    if !shown && resp.hovered() && !alert {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius {
+                nw: 6,
+                ne: 6,
+                sw: 0,
+                se: 0,
+            },
+            v.widgets.hovered.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    if shown {
+        // Join the tab to the page: cover the line under it.
+        let bottom = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 1.0, rect.bottom() - 1.0),
+            egui::pos2(rect.right() - 1.0, rect.bottom() + 2.0),
+        );
+        // Above the panel's own border line, which is drawn later.
+        ui.ctx()
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("tab_join"),
+            ))
+            .rect_filled(bottom, 0.0, fill);
+    }
+    if matches!(click, TabClick::None) {
+        if resp.clicked() {
+            click = TabClick::Select;
+        } else if resp.middle_clicked() {
+            click = TabClick::Close;
+        }
+    }
+    resp.context_menu(|ui| {
+        if ui.button("Close").clicked() {
+            click = TabClick::Close;
+        }
+    });
+    click
+}
+
 /// File and folder paths given on the command line, made absolute. Options
 /// (anything starting with `-`, such as macOS's `-psn_...`) are skipped.
 pub fn paths_from_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
@@ -312,7 +398,15 @@ impl eframe::App for GreptailApp {
             g.tick(ui.ctx(), &self.highlighting, self.search == i);
         }
 
-        egui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
+        let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: 4,
+            bottom: 0,
+        });
+        egui::Panel::top("top_bar")
+            .frame(frame)
+            .show(ui, |ui| self.top_bar(ui));
         if let Some(g) = self.searches.get_mut(self.search) {
             g.wrap = self.wrap;
             g.show_viewer = self.show_viewer;
