@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Following files: the Filter, Line and Find row is folded away under a
-  **Filter, line, find** button; Ctrl+F and Ctrl+G unfold it.
+- Following files: the Find, Filter and Jump to line row is folded away
+  under a **Find, filter and jump to** button; Ctrl+F and Ctrl+G unfold it.
+- The tabs along the top look like tabs: boxes with rounded tops, the one
+  shown joined to the page under it, each with its own ×.
 - One kind of tab. With no search text a tab follows the files its form
   picks out (tail); with text it searches them. Pick files with the new
   **File…** button (fills in the folder and file names), type a file path,

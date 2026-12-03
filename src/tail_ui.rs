@@ -481,7 +481,7 @@ impl TailView {
     }
 
     fn goto_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Line:");
+        ui.label("Jump to line:");
         let r = ui
             .add(
                 egui::TextEdit::singleline(&mut self.goto)
@@ -509,33 +509,10 @@ impl TailView {
     fn filter_find_ui(&mut self, ui: &mut egui::Ui) {
         let mut find = None;
         ui.horizontal(|ui| {
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                ui.label("Filter:");
-                let mut edit = egui::TextEdit::singleline(&mut tab.filter.pattern)
-                    .desired_width(200.0)
-                    .font(egui::TextStyle::Monospace)
-                    .hint_text("Show only lines containing…");
-                if tab.filter_error.is_some() {
-                    edit = edit.text_color(ui.visuals().error_fg_color);
-                }
-                let r = ui.add(edit);
-                if let Some(e) = &tab.filter_error {
-                    r.on_hover_text(e);
-                }
-                ui.checkbox(&mut tab.filter.regex, "Regex");
-                ui.checkbox(&mut tab.filter.match_case, "Case");
-                ui.checkbox(&mut tab.filter.invert, "Not matching")
-                    .on_hover_text("Show the lines that do not match instead");
-                tab.apply_filter();
-            }
-            let merged = self.tabs.get(self.active).is_some_and(Tab::is_merged);
-            ui.separator();
-            ui.add_enabled_ui(!merged, |ui| self.goto_ui(ui));
-            ui.separator();
             ui.label("Find:");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.find.pattern)
-                    .desired_width(200.0)
+                    .desired_width(170.0)
                     .font(egui::TextStyle::Monospace),
             );
             if r.changed() {
@@ -568,6 +545,29 @@ impl TailView {
             } else if let Some(status) = &self.find_status {
                 ui.weak(status);
             }
+            ui.separator();
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                ui.label("Filter:");
+                let mut edit = egui::TextEdit::singleline(&mut tab.filter.pattern)
+                    .desired_width(170.0)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("Show only lines containing…");
+                if tab.filter_error.is_some() {
+                    edit = edit.text_color(ui.visuals().error_fg_color);
+                }
+                let r = ui.add(edit);
+                if let Some(e) = &tab.filter_error {
+                    r.on_hover_text(e);
+                }
+                ui.checkbox(&mut tab.filter.regex, "Regex");
+                ui.checkbox(&mut tab.filter.match_case, "Case");
+                ui.checkbox(&mut tab.filter.invert, "Not matching")
+                    .on_hover_text("Show the lines that do not match instead");
+                tab.apply_filter();
+            }
+            let merged = self.tabs.get(self.active).is_some_and(Tab::is_merged);
+            ui.separator();
+            ui.add_enabled_ui(!merged, |ui| self.goto_ui(ui));
         });
         if ui.input(|i| i.key_pressed(egui::Key::F3)) {
             find = Some(!ui.input(|i| i.modifiers.shift));
@@ -622,15 +622,15 @@ impl TailView {
             if !self.tabs.is_empty() {
                 ui.separator();
                 let label = if self.tools_open {
-                    "⏷ Filter, line, find"
+                    "⏷ Find, filter and jump to"
                 } else {
-                    "⏵ Filter, line, find"
+                    "⏵ Find, filter and jump to"
                 };
                 if ui
                     .selectable_label(self.tools_open, label)
                     .on_hover_text(
-                        "Show only some lines, go to a line number (Ctrl+G), or find \
-                         text (Ctrl+F)",
+                        "Find text (Ctrl+F), show only some lines, or jump to a line \
+                         number (Ctrl+G)",
                     )
                     .clicked()
                 {
