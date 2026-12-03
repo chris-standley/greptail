@@ -18,6 +18,27 @@ use ignore::{WalkBuilder, WalkState};
 /// bounded when a pattern matches nearly everything.
 pub const MAX_LINES: u64 = 1_000_000;
 
+/// Stop collecting once the lines held use about this much memory, so long
+/// lines can't use up the machine's memory either.
+pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Rough memory a held line uses: its text, match ranges and bookkeeping.
+pub fn line_cost(l: &LineMatch) -> u64 {
+    (l.text.len() + l.ranges.len() * 16 + 64) as u64
+}
+
+/// Regex programs bigger than this are refused, so a pattern can't use up memory.
+const REGEX_SIZE_LIMIT: usize = 10 * 1024 * 1024;
+
+/// Memory each regex may use for its match cache.
+const REGEX_CACHE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Threads one search uses: half the processors, so the machine's own
+/// services keep the rest.
+fn search_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8))
+}
+
 /// Most memory one file's search may use for its buffer (the longest line).
 const SEARCH_HEAP_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -163,6 +184,7 @@ struct CollectCtx<'a> {
     matcher: &'a RegexMatcher,
     invert: bool,
     lines_held: &'a AtomicU64,
+    bytes_held: &'a AtomicU64,
     hit_limit: &'a AtomicBool,
     cancel: &'a AtomicBool,
     /// Only find out whether a file matches at all.
@@ -189,6 +211,7 @@ impl<'a> CollectCtx<'a> {
             invert: self.invert,
             lines: Vec::new(),
             lines_held: self.lines_held,
+            bytes_held: self.bytes_held,
             hit_limit: self.hit_limit,
             cancel: self.cancel,
             first_only: self.first_only,
@@ -231,6 +254,7 @@ struct Collector<'a> {
     invert: bool,
     lines: Vec<LineMatch>,
     lines_held: &'a AtomicU64,
+    bytes_held: &'a AtomicU64,
     hit_limit: &'a AtomicBool,
     cancel: &'a AtomicBool,
     first_only: bool,
@@ -248,13 +272,16 @@ impl Collector<'_> {
         } else {
             Vec::new()
         };
-        self.lines.push(LineMatch {
+        let line = LineMatch {
             line_number: line_number.unwrap_or(0),
             text: text.to_owned(),
             ranges,
             context,
-        });
-        if self.lines_held.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_LINES {
+        };
+        let cost = line_cost(&line);
+        self.lines.push(line);
+        let bytes = self.bytes_held.fetch_add(cost, Ordering::Relaxed) + cost;
+        if self.lines_held.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_LINES || bytes >= MAX_BYTES {
             self.hit_limit.store(true, Ordering::Relaxed);
             return false;
         }
@@ -339,6 +366,8 @@ pub fn build_matcher(opts: &SearchOptions) -> Result<RegexMatcher, String> {
         .fixed_strings(!opts.regex)
         .case_insensitive(!opts.match_case)
         .word(opts.whole_word)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_CACHE_LIMIT)
         .build(&opts.pattern)
         .map_err(|e| e.to_string())
 }
@@ -374,6 +403,8 @@ pub fn build_highlighter(opts: &SearchOptions) -> Result<RegexMatcher, String> {
         .fixed_strings(!opts.regex)
         .case_insensitive(!opts.match_case)
         .word(opts.whole_word)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_CACHE_LIMIT)
         .build_many(&[&opts.pattern, &opts.also])
         .map_err(|e| e.to_string())
 }
@@ -485,12 +516,14 @@ pub fn search_bytes(
     first_line: u64,
 ) -> std::io::Result<Vec<LineMatch>> {
     let lines_held = AtomicU64::new(0);
+    let bytes_held = AtomicU64::new(0);
     let hit_limit = AtomicBool::new(false);
     let cancel = AtomicBool::new(false);
     let ctx = CollectCtx {
         matcher: highlighter,
         invert: opts.invert,
         lines_held: &lines_held,
+        bytes_held: &bytes_held,
         hit_limit: &hit_limit,
         cancel: &cancel,
         first_only: false,
@@ -557,6 +590,7 @@ pub fn run(
     }
     // Search everything: log folders are often git-ignored or hidden.
     walk.standard_filters(false)
+        .threads(search_threads())
         .follow_links(false)
         .max_depth(if opts.subfolders { None } else { Some(1) });
     if let Some(exclude) = exclude.clone() {
@@ -571,6 +605,7 @@ pub fn run(
     let limits = (!limits.is_empty()).then_some(limits);
     let now = SystemTime::now();
     let lines_held = Arc::new(AtomicU64::new(0));
+    let bytes_held = Arc::new(AtomicU64::new(0));
     let hit_limit = Arc::new(AtomicBool::new(false));
 
     walk.build_parallel().run(|| {
@@ -583,6 +618,7 @@ pub fn run(
         let limits = limits.clone();
         let progress = progress.clone();
         let lines_held = lines_held.clone();
+        let bytes_held = bytes_held.clone();
         let hit_limit = hit_limit.clone();
         let invert = opts.invert;
         let archives = opts.archives;
@@ -593,8 +629,14 @@ pub fn run(
             opts.context_lines as usize
         };
         let mut searcher = build_searcher(&opts, context);
+        let mut lowered = false;
 
         Box::new(move |entry| {
+            if !lowered {
+                // Leave the machine's own services first call on processor and disk.
+                crate::system::lower_thread_priority();
+                lowered = true;
+            }
             if progress.cancel.load(Ordering::Relaxed) || hit_limit.load(Ordering::Relaxed) {
                 return WalkState::Quit;
             }
@@ -637,13 +679,17 @@ pub fn run(
                 matcher: &highlighter,
                 invert,
                 lines_held: &lines_held,
+                bytes_held: &bytes_held,
                 hit_limit: &hit_limit,
                 cancel: &progress.cancel,
                 first_only: without,
             };
+            let stopped =
+                || progress.cancel.load(Ordering::Relaxed) || hit_limit.load(Ordering::Relaxed);
             let report = |member: Option<String>, result: std::io::Result<Collected>| {
                 progress.files_searched.fetch_add(1, Ordering::Relaxed);
                 match result {
+                    Err(_) if stopped() => {}
                     Err(err) => {
                         let _ = tx.send(SearchEvent::Error {
                             path: match &member {
@@ -676,13 +722,33 @@ pub fn run(
             match archive {
                 None => report(
                     None,
-                    ctx.collect(|c| searcher.search_path(&matcher, path, c)),
+                    std::fs::File::open(path).and_then(|f| {
+                        ctx.collect(|c| {
+                            searcher.search_reader(
+                                &matcher,
+                                Stoppable {
+                                    inner: f,
+                                    stopped: &stopped,
+                                },
+                                c,
+                            )
+                        })
+                    }),
                 ),
                 Some(Archive::Gz) => report(
                     None,
                     std::fs::File::open(path).and_then(|f| {
                         let reader = flate2::read::MultiGzDecoder::new(std::io::BufReader::new(f));
-                        ctx.collect(|c| searcher.search_reader(&matcher, reader, c))
+                        ctx.collect(|c| {
+                            searcher.search_reader(
+                                &matcher,
+                                Stoppable {
+                                    inner: reader,
+                                    stopped: &stopped,
+                                },
+                                c,
+                            )
+                        })
                     }),
                 ),
                 Some(Archive::Zip) => {
@@ -698,9 +764,7 @@ pub fn run(
                         }
                     };
                     for i in 0..zip.len() {
-                        if progress.cancel.load(Ordering::Relaxed)
-                            || hit_limit.load(Ordering::Relaxed)
-                        {
+                        if stopped() {
                             break;
                         }
                         let member = match zip.by_index(i) {
@@ -728,7 +792,16 @@ pub fn run(
                         }
                         report(
                             Some(member_name),
-                            ctx.collect(|c| searcher.search_reader(&matcher, member, c)),
+                            ctx.collect(|c| {
+                                searcher.search_reader(
+                                    &matcher,
+                                    Stoppable {
+                                        inner: member,
+                                        stopped: &stopped,
+                                    },
+                                    c,
+                                )
+                            }),
                         );
                     }
                 }
@@ -748,6 +821,22 @@ pub fn run(
 }
 
 /// Byte ranges of every match of `matcher` in `line`.
+/// A reader that fails once `stopped` says so, so Stop takes effect inside
+/// a huge file or archive, not only between files.
+pub(crate) struct Stoppable<'a, R> {
+    pub inner: R,
+    pub stopped: &'a dyn Fn() -> bool,
+}
+
+impl<R: std::io::Read> std::io::Read for Stoppable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if (self.stopped)() {
+            return Err(std::io::Error::other("search stopped"));
+        }
+        self.inner.read(buf)
+    }
+}
+
 pub fn match_ranges(matcher: &RegexMatcher, line: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let _ = matcher.find_iter(line.as_bytes(), |m| {
@@ -844,6 +933,41 @@ mod tests {
         let (files, errors, _) = search(opts(&dir, "error"));
         assert_eq!(names(&files), ["small.log"]);
         assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
+    #[test]
+    fn stop_ends_reading_inside_a_file() {
+        use std::io::Read;
+        let stop = AtomicBool::new(false);
+        let stopped = || stop.load(Ordering::Relaxed);
+        let mut r = Stoppable {
+            inner: std::io::repeat(b'x'),
+            stopped: &stopped,
+        };
+        let mut buf = [0; 8];
+        assert_eq!(r.read(&mut buf).unwrap(), 8);
+        stop.store(true, Ordering::Relaxed);
+        assert!(r.read(&mut buf).is_err());
+
+        // A stopped search reports no errors for the files it gave up on.
+        let dir = fixture();
+        let (tx, rx) = mpsc::channel();
+        let progress = Arc::new(Progress::default());
+        progress.cancel.store(true, Ordering::Relaxed);
+        run(opts(&dir, "error"), progress, tx, || {});
+        assert!(rx.iter().all(|e| !matches!(e, SearchEvent::Error { .. })));
+    }
+
+    #[test]
+    fn a_huge_regex_is_refused() {
+        let mut o = SearchOptions {
+            pattern: r"\w{1000}{1000}".into(),
+            regex: true,
+            ..Default::default()
+        };
+        assert!(build_matcher(&o).is_err());
+        o.pattern = r"\w{50}".into();
+        assert!(build_matcher(&o).is_ok());
     }
 
     #[test]

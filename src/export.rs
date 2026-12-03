@@ -41,10 +41,18 @@ pub fn write<'a>(
 }
 
 fn csv_field(s: &str) -> String {
+    // Spreadsheets run a cell starting with one of these as a formula, so a
+    // log line could make Excel fetch a URL or run a command. A leading `'`
+    // makes it plain text.
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{s}")
+    } else {
+        s.to_owned()
+    };
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
-        s.to_owned()
+        s
     }
 }
 
@@ -82,6 +90,18 @@ mod tests {
                 "File,Line,Type,Text\n{p},3,match,plain\n{p},10,match,\"has, \"\"quotes\"\"\"\n{p},11,context,after\n"
             )
         );
+    }
+
+    #[test]
+    fn csv_cells_never_start_a_formula() {
+        assert_eq!(
+            csv_field("=HYPERLINK(\"http://x\")"),
+            "\"'=HYPERLINK(\"\"http://x\"\")\""
+        );
+        assert_eq!(csv_field("+1"), "'+1");
+        assert_eq!(csv_field("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(csv_field("-2+3"), "'-2+3");
+        assert_eq!(csv_field("ok=1"), "ok=1");
     }
 
     #[test]

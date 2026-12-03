@@ -48,7 +48,10 @@ pub fn start(
 ) -> Live {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
-    std::thread::spawn(move || watch(&opts, &tx, &notify, &s));
+    std::thread::spawn(move || {
+        crate::system::lower_thread_priority();
+        watch(&opts, &tx, &notify, &s);
+    });
     Live { stop }
 }
 
@@ -71,13 +74,16 @@ fn watch(opts: &SearchOptions, tx: &Sender<SearchEvent>, notify: &dyn Fn(), stop
             },
         );
     }
+    let mut pause = INTERVAL;
     loop {
-        for _ in 0..10 {
+        let waited = std::time::Instant::now();
+        while waited.elapsed() < pause {
             std::thread::sleep(INTERVAL / 10);
             if stop.load(Ordering::Relaxed) {
                 return;
             }
         }
+        let checked = std::time::Instant::now();
         for (path, len) in files(opts, include.as_ref(), exclude.as_ref()) {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -118,6 +124,9 @@ fn watch(opts: &SearchOptions, tx: &Sender<SearchEvent>, notify: &dyn Fn(), stop
                 notify();
             }
         }
+        // Checking a big folder tree takes a while; then check less often,
+        // so watching never keeps the disk or a processor busy.
+        pause = INTERVAL.max(checked.elapsed() * 4);
     }
 }
 

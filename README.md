@@ -31,6 +31,22 @@ redistributable. Copy it to a server or a USB stick and run it.
 - **Runaway lines can't use up memory.** A line is kept up to 1 MB in Tail
   and the viewer; a file with no line breaks at all is skipped by a search
   (and listed as unreadable) rather than read into memory.
+- **Memory stays bounded.** A search stops at 1,000,000 lines or about
+  256 MB of results, a Tail tab keeps at most about 128 MB of lines, and
+  the viewer about 64 MB. If Tail falls far behind a fast log, or the file
+  is replaced by a big one, it jumps to the last 64 MB instead of reading
+  it all.
+- **Gentle on the machine.** A search uses at most half the processors, and
+  searches, Tail and the viewer run at background priority (on Windows also
+  for disk), so the services on a server come first. Live searches check
+  less often when the folder is big. **Stop** ends a search straight away,
+  even in the middle of a huge file or archive.
+- **Reads, never runs.** Greptail has no network access and never extracts
+  archives to disk. Double-clicking a script or program in the results
+  (such as a .bat, .ps1, .exe or .sh) opens it as text in Notepad or
+  TextEdit rather than with its default app, which could run it. CSV
+  exports put a `'` before cells that start with `=`, `+`, `-` or `@`, so
+  a log line can't act as a spreadsheet formula.
 
 
 
