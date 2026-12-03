@@ -219,6 +219,9 @@ the viewer so the results fill the tab; the choice is remembered.
   older numbered file doesn't jump to a newer one that is already there.
 - Big files: only the last 64 MB is loaded at first, and at most 1,000,000
   lines are kept per file; line numbers stay correct.
+- **Filter, line, find** (above the lines) unfolds the row with Filter,
+  Line and Find; it is folded away until you need it, and Ctrl+F or Ctrl+G
+  unfold it too. It stays open while a filter is in use.
 - **Filter** a file down to the lines that contain a text or regex, or to
   the lines that don't. New lines are filtered as they arrive.
 - **All files** interleaves new lines from every followed file as they

@@ -280,6 +280,10 @@ pub struct TailView {
     find_status: Option<String>,
     /// The Highlighting… button was clicked; the app opens the editor.
     pub open_highlighting: bool,
+    /// Show the Filter, Line and Find row (folded away by default).
+    tools_open: bool,
+    /// Put the cursor in this box of that row on the next frame.
+    focus: Option<egui::Key>,
 }
 
 impl TailView {
@@ -485,7 +489,9 @@ impl TailView {
                     .hint_text("Go to"),
             )
             .on_hover_text("Type a line number and press Enter (Ctrl+G)");
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G))
+            || self.focus.take_if(|k| *k == egui::Key::G).is_some()
+        {
             r.request_focus();
         }
         if r.lost_focus()
@@ -535,7 +541,9 @@ impl TailView {
             if r.changed() {
                 self.find_status = None;
             }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+                || self.focus.take_if(|k| *k == egui::Key::F).is_some()
+            {
                 r.request_focus();
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -611,8 +619,40 @@ impl TailView {
                     tab.clear();
                 }
             }
+            if !self.tabs.is_empty() {
+                ui.separator();
+                let label = if self.tools_open {
+                    "⏷ Filter, line, find"
+                } else {
+                    "⏵ Filter, line, find"
+                };
+                if ui
+                    .selectable_label(self.tools_open, label)
+                    .on_hover_text(
+                        "Show only some lines, go to a line number (Ctrl+G), or find \
+                         text (Ctrl+F)",
+                    )
+                    .clicked()
+                {
+                    self.tools_open = !self.tools_open;
+                }
+            }
         });
-        if !self.tabs.is_empty() {
+        // Ctrl+F and Ctrl+G unfold the row and go to their box.
+        for key in [egui::Key::F, egui::Key::G] {
+            if !self.tools_open
+                && !self.tabs.is_empty()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key))
+            {
+                self.tools_open = true;
+                self.focus = Some(key);
+            }
+        }
+        let filtering = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|t| !t.filter.pattern.is_empty());
+        if !self.tabs.is_empty() && (self.tools_open || filtering) {
             ui.add_space(2.0);
             self.filter_find_ui(ui);
         }
