@@ -101,6 +101,11 @@ The form reads from the top down: where to search (folder, subfolders,
 inside .gz and .zip), which files (name patterns, then size and date, folded
 away until you need them), then what to search for and how.
 
+Results update as you type: change the text, the folder, the file names or
+any option and the search runs again by itself a moment after you stop.
+**Search** (or Enter) runs it again straight away, which also picks up
+files that changed since.
+
 - Search one or more folders (separate them with `;`) or single files.
 - Plain text or regular expression; match case; whole word; list the lines
   that do *not* match.
@@ -166,7 +171,9 @@ Click a result to open the file around it in the viewer under the table: the
 line is marked, with the lines before and after it, and you can scroll
 through the rest of the file (up to 50,000 lines either side; files inside
 .gz and .zip too). Matches are highlighted, and you can select and copy text
-there. **Back to match** scrolls back to the line.
+there; line numbers are left out when you copy. **Back to match** scrolls
+back to the line. **Hide** (or untick **Show file** above the results) hides
+the viewer so the results fill the tab; the choice is remembered.
 
 **Wrap** (in search and file tabs) wraps long lines instead of cutting them off.
 
@@ -207,7 +214,7 @@ Ctrl on Windows, Cmd on a Mac.
 | Keys | Search tab | File tab |
 | --- | --- | --- |
 | Ctrl+F | Go to the search box | Go to the Find box |
-| Enter / F5 | Search | Find next (Enter in Find) |
+| Enter / F5 | Search again now | Find next (Enter in Find) |
 | Esc | Stop the search | |
 | F3, Shift+F3 | | Next / previous match |
 | Ctrl+G | | Go to line |

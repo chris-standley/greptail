@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Searches run by themselves as you change the text, folder, file names or
+  options, a moment after you stop typing. Search (or Enter) runs it again
+  at once. History records a search once it has stayed put for 2 seconds.
+- Grep: Hide the file viewer under the results (Hide button, or Show file
+  above the results); remembered between runs.
+- Grep: copying from the file viewer leaves out the line numbers.
+- Looks more at home: the system's own fonts (San Francisco and SF Mono or
+  Menlo on a Mac, Segoe UI and Cascadia Mono or Consolas on Windows), light
+  or dark following the system setting, the system's blue for selections,
+  and spacing and rounded corners closer to native controls. Selected lines
+  are drawn in white so they stay readable in light mode.
 - Live searches on Windows now see new lines in logs another program still
   has open (the size is asked of the file, not the folder listing).
 - Safety on production logs and huge files: Tail and the viewer cut lines

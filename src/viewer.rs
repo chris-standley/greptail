@@ -267,8 +267,9 @@ impl Viewer {
         }
     }
 
-    /// A resizable pane at the bottom of `ui`.
-    pub fn ui(&mut self, ui: &mut egui::Ui, matcher: Option<&RegexMatcher>) {
+    /// A resizable pane at the bottom of `ui`. True if Hide was clicked.
+    pub fn ui(&mut self, ui: &mut egui::Ui, matcher: Option<&RegexMatcher>) -> bool {
+        let mut hide = false;
         self.poll();
         egui::Panel::bottom("grep_viewer")
             .resizable(true)
@@ -277,6 +278,10 @@ impl Viewer {
             .show(ui, |ui| {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
+                    hide = ui
+                        .small_button("Hide")
+                        .on_hover_text("Hide this pane (show it again with Show file)")
+                        .clicked();
                     ui.weak(&self.title);
                     if let State::Ready(l) = &self.state {
                         if let Some(text) = line_text(l, self.line)
@@ -317,6 +322,7 @@ impl Viewer {
                     }
                 }
             });
+        hide
     }
 }
 
@@ -340,6 +346,7 @@ fn lines_ui(
     let text_color = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
     let selected_bg = ui.visuals().selection.bg_fill;
+    let selected_text = ui.visuals().selection.stroke.color;
     let mut area = egui::ScrollArea::both().auto_shrink(false);
     if scroll && let Some(i) = target.checked_sub(l.first) {
         // Put the match about a third of the way down.
@@ -361,15 +368,20 @@ fn lines_ui(
                     ui.painter()
                         .rect_filled(rect.expand2(egui::vec2(2.0, 1.0)), 0.0, selected_bg);
                 }
-                ui.label(
-                    RichText::new(format!("{n:>digits$}"))
-                        .font(font.clone())
-                        .color(if is_target { text_color } else { weak }),
+                // Not selectable, so copying lines copies only their text.
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{n:>digits$}"))
+                            .font(font.clone())
+                            .color(if is_target { selected_text } else { weak }),
+                    )
+                    .selectable(false),
                 );
                 let ranges = matcher
                     .map(|m| crate::search::match_ranges(m, text))
                     .unwrap_or_default();
-                let job = highlight_job(text, &ranges, font.clone(), text_color, MATCH_BG);
+                let color = if is_target { selected_text } else { text_color };
+                let job = highlight_job(text, &ranges, font.clone(), color, MATCH_BG);
                 ui.add(egui::Label::new(job).extend().selectable(true));
             });
         }
