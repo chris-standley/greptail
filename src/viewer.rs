@@ -3,7 +3,11 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+
+use crate::search::Stoppable;
 
 use eframe::egui::{self, RichText};
 use grep_regex::RegexMatcher;
@@ -40,13 +44,19 @@ pub fn load(
     source: &Source,
     around: u64,
     encoding: &'static encoding_rs::Encoding,
+    stop: &AtomicBool,
 ) -> std::io::Result<Loaded> {
+    let stopped = || stop.load(Ordering::Relaxed);
+    let open = |p: &Path| {
+        std::fs::File::open(p).map(|f| Stoppable {
+            inner: f,
+            stopped: &stopped,
+        })
+    };
     match source {
-        Source::File(p) => read_lines(BufReader::new(std::fs::File::open(p)?), around, encoding),
+        Source::File(p) => read_lines(BufReader::new(open(p)?), around, encoding),
         Source::Gz(p) => read_lines(
-            BufReader::new(flate2::read::MultiGzDecoder::new(BufReader::new(
-                std::fs::File::open(p)?,
-            ))),
+            BufReader::new(flate2::read::MultiGzDecoder::new(BufReader::new(open(p)?))),
             around,
             encoding,
         ),
@@ -54,6 +64,10 @@ pub fn load(
             let mut zip = zip::ZipArchive::new(BufReader::new(std::fs::File::open(p)?))
                 .map_err(std::io::Error::other)?;
             let entry = zip.by_name(member).map_err(std::io::Error::other)?;
+            let entry = Stoppable {
+                inner: entry,
+                stopped: &stopped,
+            };
             read_lines(BufReader::new(entry), around, encoding)
         }
     }
@@ -84,6 +98,9 @@ fn read_lines(
     }
 }
 
+/// Most memory the lines shown around a result may use.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
 /// Keeps the lines near `around` from a stream of 8-bit or UTF-8 text.
 fn window(
     mut reader: impl BufRead,
@@ -95,11 +112,14 @@ fn window(
         first: *keep.start(),
         ..Default::default()
     };
+    let mut lines = std::collections::VecDeque::new();
+    let mut bytes_held = 0;
+    let mut full = false;
     let mut buf = Vec::new();
     let mut n = 0;
     loop {
         buf.clear();
-        let wanted = keep.contains(&(n + 1));
+        let wanted = keep.contains(&(n + 1)) && !full;
         if !next_line(&mut reader, &mut buf, wanted)? {
             break;
         }
@@ -120,8 +140,20 @@ fn window(
         } else {
             encoding.decode_without_bom_handling(bytes).0
         };
-        out.lines.push(crate::tail::cap_line(&text).to_owned());
+        let text = crate::tail::cap_line(&text).to_owned();
+        // Long lines: keep at most `MAX_BYTES`, half of it before the line.
+        bytes_held += text.len() + 32;
+        lines.push_back(text);
+        if n < around {
+            while bytes_held > MAX_BYTES / 2 && lines.len() > 1 {
+                bytes_held -= lines.pop_front().map_or(0, |l| l.len() + 32);
+                out.first += 1;
+            }
+        } else if bytes_held > MAX_BYTES {
+            full = true;
+        }
     }
+    out.lines = lines.into();
     Ok(out)
 }
 
@@ -204,6 +236,14 @@ pub struct Viewer {
     state: State,
     /// Scroll to the match on the next frame.
     scroll: bool,
+    /// Tells the loading thread to give up, once this viewer is gone.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 enum State {
@@ -224,9 +264,15 @@ impl Viewer {
         let enc = crate::encoding::for_label(encoding);
         let ctx = ctx.clone();
         let s = source.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(load(&s, line, enc));
-            ctx.request_repaint();
+            crate::system::lower_thread_priority();
+            let loaded = load(&s, line, enc, &stopped);
+            if !stopped.load(Ordering::Relaxed) {
+                let _ = tx.send(loaded);
+                ctx.request_repaint();
+            }
         });
         Self {
             source,
@@ -234,6 +280,7 @@ impl Viewer {
             title,
             state: State::Loading(rx),
             scroll: true,
+            stop,
         }
     }
 
@@ -434,6 +481,20 @@ mod tests {
             line_text(&l, WINDOW * 2).unwrap(),
             format!("line {}", WINDOW * 2)
         );
+    }
+
+    #[test]
+    fn long_lines_keep_memory_bounded() {
+        let long = "y".repeat(crate::tail::MAX_LINE_BYTES);
+        let text: String = (1..=130).map(|i| format!("{i} {long}\n")).collect();
+        let l = read_lines(text.as_bytes(), 65, encoding_rs::UTF_8).unwrap();
+        assert_eq!(l.total, 130);
+        let held: usize = l.lines.iter().map(String::len).sum();
+        assert!(held <= MAX_BYTES + crate::tail::MAX_LINE_BYTES, "{held}");
+        assert!(l.lines.len() < 130);
+        assert!(line_text(&l, 65).unwrap().starts_with("65 y"));
+        assert!(line_text(&l, 64).unwrap().starts_with("64 y"));
+        assert!(line_text(&l, 66).unwrap().starts_with("66 y"));
     }
 
     #[test]

@@ -13,6 +13,17 @@
   or dark following the system setting, the system's blue for selections,
   and spacing and rounded corners closer to native controls. Selected lines
   are drawn in white so they stay readable in light mode.
+- Security and safety audit for production servers: memory caps on search
+  results (about 256 MB), each Tail tab (about 128 MB) and the viewer
+  (about 64 MB); Tail jumps ahead instead of reading a huge burst, a
+  replaced file or a big UTF-16 file whole; searches use at most half the
+  processors and, with Tail and the viewer, run at background processor
+  and disk priority; Stop works inside huge files and archives, and the
+  viewer stops reading when you move on; live searches back off on big
+  folders; regexes are limited in size and cache memory; scripts and
+  programs are opened as text instead of with their default app; Explorer
+  and Notepad are run from the Windows folder with quoted paths; CSV export
+  guards against spreadsheet formulas; CI runs cargo audit.
 - Live searches on Windows now see new lines in logs another program still
   has open (the size is asked of the file, not the folder listing).
 - Safety on production logs and huge files: Tail and the viewer cut lines

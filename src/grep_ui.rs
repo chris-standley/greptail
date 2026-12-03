@@ -209,6 +209,8 @@ pub struct GrepView {
     live: Option<(crate::live::Live, Receiver<SearchEvent>)>,
     /// Matching lines the live watcher found this frame, for alerts.
     new_texts: Vec<String>,
+    /// Rough memory the result lines use, to stop live updates in time.
+    held_bytes: u64,
     /// The text of the last search started here.
     searched: Option<String>,
     /// New lines arrived while another tab was shown.
@@ -263,10 +265,11 @@ impl GrepView {
 
     /// Adds lines found by the live watcher, after the file's other rows.
     fn add_live(&mut self, f: search::FileResult) {
-        if self.rows.len() as u64 >= search::MAX_LINES {
+        if self.rows.len() as u64 >= search::MAX_LINES || self.held_bytes >= search::MAX_BYTES {
             self.live = None;
             return;
         }
+        self.held_bytes += f.lines.iter().map(search::line_cost).sum::<u64>();
         let matches = f.lines.iter().filter(|l| !l.context).count();
         let n = f.lines.len();
         self.new_texts.extend(
@@ -389,6 +392,7 @@ impl GrepView {
         self.opts.encoding = self.encoding.clone();
         self.files.clear();
         self.rows.clear();
+        self.held_bytes = 0;
         self.matches = 0;
         self.errors.clear();
         self.file_filter = None;
@@ -426,6 +430,7 @@ impl GrepView {
         while let Ok(ev) = running.rx.try_recv() {
             match ev {
                 SearchEvent::File(f) => {
+                    self.held_bytes += f.lines.iter().map(search::line_cost).sum::<u64>();
                     let file = self.files.len();
                     let start = self.rows.len();
                     let matches = f.lines.iter().filter(|l| !l.context).count();
@@ -1070,8 +1075,8 @@ impl GrepView {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         format!(
-                            "Stopped at {} lines; narrow the search to see the rest.",
-                            fmt_count(search::MAX_LINES)
+                            "Stopped at {} lines to save memory; narrow the search to see the rest.",
+                            fmt_count(self.rows.len() as u64)
                         ),
                     );
                 }

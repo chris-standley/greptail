@@ -118,13 +118,136 @@ pub fn error_window(ctx: &egui::Context) {
     }
 }
 
+/// File types that run a program when opened with their default app,
+/// instead of showing their text.
+const RUNS_WHEN_OPENED: &[&str] = &[
+    // Windows
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "btm",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "ws",
+    "wsc",
+    "sct",
+    "hta",
+    "msc",
+    "msi",
+    "msp",
+    "mst",
+    "scr",
+    "pif",
+    "cpl",
+    "lnk",
+    "url",
+    "reg",
+    "inf",
+    "scf",
+    "ps1",
+    "psm1",
+    "psd1",
+    "ps1xml",
+    "psc1",
+    "application",
+    "appref-ms",
+    "gadget",
+    "settingcontent-ms",
+    "library-ms",
+    "searchconnector-ms",
+    "diagcab",
+    "chm",
+    "hlp",
+    "xbap",
+    "appx",
+    "msix",
+    "appinstaller",
+    "jar",
+    "jnlp",
+    "py",
+    "pyw",
+    "pl",
+    "rb",
+    "php",
+    "lua",
+    "vb",
+    "shb",
+    "shs",
+    "xll",
+    "website",
+    // macOS
+    "app",
+    "command",
+    "tool",
+    "sh",
+    "bash",
+    "zsh",
+    "csh",
+    "ksh",
+    "terminal",
+    "workflow",
+    "action",
+    "scpt",
+    "scptd",
+    "applescript",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "prefpane",
+    "osax",
+    "kext",
+    "webloc",
+    "inetloc",
+    "fileloc",
+];
+
+/// Whether opening `path` with its default app could run it as a program.
+pub fn runs_when_opened(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    if ext.is_some_and(|e| RUNS_WHEN_OPENED.contains(&e.as_str())) {
+        return true;
+    }
+    // macOS runs a file marked executable in Terminal when it is opened.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Opens `path` with its default app, or as plain text when the default
+/// app would run it as a program.
 pub fn open(path: &Path) {
+    let as_text = runs_when_opened(path);
     #[cfg(target_os = "macos")]
-    let result = Command::new("open").arg(path).spawn();
+    let result = if as_text {
+        Command::new("open").arg("-t").arg(path).spawn()
+    } else {
+        Command::new("open").arg(path).spawn()
+    };
     #[cfg(target_os = "windows")]
-    let result = Command::new("explorer").arg(path).spawn();
+    let result = if as_text {
+        windows_program("notepad.exe", "", path)
+    } else {
+        windows_program("explorer.exe", "", path)
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let result = Command::new("xdg-open").arg(path).spawn();
+    let result = if as_text {
+        Err(std::io::Error::other("not opened, as that could run it"))
+    } else {
+        Command::new("xdg-open").arg(path).spawn()
+    };
     if let Err(e) = result {
         eprintln!("Could not open {}: {e}", path.display());
     }
@@ -134,11 +257,7 @@ pub fn reveal(path: &Path) {
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg("-R").arg(path).spawn();
     #[cfg(target_os = "windows")]
-    let result = {
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path);
-        Command::new("explorer").arg(arg).spawn()
-    };
+    let result = windows_program("explorer.exe", "/select,", path);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let result = Command::new("xdg-open")
         .arg(path.parent().unwrap_or(path))
@@ -148,9 +267,77 @@ pub fn reveal(path: &Path) {
     }
 }
 
+/// Runs a program from the Windows folder (never a copy beside the app)
+/// with `option` and the quoted path, so commas or spaces in file names
+/// aren't read as options.
+#[cfg(target_os = "windows")]
+fn windows_program(
+    program: &str,
+    option: &str,
+    path: &Path,
+) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut arg = std::ffi::OsString::from(format!("{option}\""));
+    arg.push(path);
+    arg.push("\"");
+    Command::new(Path::new(&windows).join(program))
+        .raw_arg(arg)
+        .spawn()
+}
+
+/// Lowers the current thread's processor and disk priority, so a big search
+/// or a followed file never slows down the services on the machine.
+pub fn lower_thread_priority() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        // SAFETY: plain call on the current thread's pseudo-handle.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: plain call that only changes this thread's scheduling.
+        unsafe {
+            libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_and_scripts_are_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "deploy.BAT",
+            "x.cmd",
+            "a.vbs",
+            "s.ps1",
+            "t.exe",
+            "run.command",
+            "Tool.app",
+        ] {
+            assert!(runs_when_opened(&dir.path().join(name)), "{name}");
+        }
+        let log = dir.path().join("app.log");
+        std::fs::write(&log, "x").unwrap();
+        assert!(!runs_when_opened(&log));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join("startup");
+            std::fs::write(&script, "#!/bin/sh").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(runs_when_opened(&script));
+        }
+    }
 
     #[test]
     fn splits_words_and_quotes() {
