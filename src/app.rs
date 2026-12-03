@@ -53,6 +53,8 @@ pub struct GreptailApp {
     sound: String,
     settings_open: bool,
     highlighting: Highlighting,
+    /// Where the shown tab meets the page under it, and its colour.
+    tab_join: Option<(egui::Rect, egui::Color32)>,
 }
 
 impl GreptailApp {
@@ -125,6 +127,7 @@ impl GreptailApp {
             settings_open: false,
             encoding,
             highlighting: Highlighting::new(rules),
+            tab_join: None,
         };
         for opts in tabs {
             app.add_tab(opts);
@@ -218,7 +221,7 @@ impl GreptailApp {
             } else if g.has_new_lines() {
                 text = text.strong();
             }
-            match tab(ui, text, shown, alert, &g.tab_hover()) {
+            match tab(ui, text, shown, alert, &g.tab_hover(), &mut self.tab_join) {
                 TabClick::Select => self.search = i,
                 TabClick::Close => close = Some(i),
                 TabClick::None => {}
@@ -277,7 +280,14 @@ enum TabClick {
 
 /// A tab: a box with rounded top corners, joined to the page below when
 /// it is the one shown, with its own close button.
-fn tab(ui: &mut egui::Ui, text: egui::RichText, shown: bool, alert: bool, hover: &str) -> TabClick {
+fn tab(
+    ui: &mut egui::Ui,
+    text: egui::RichText,
+    shown: bool,
+    alert: bool,
+    hover: &str,
+    join: &mut Option<(egui::Rect, egui::Color32)>,
+) -> TabClick {
     let v = ui.visuals().clone();
     let fill = if alert {
         egui::Color32::from_rgb(170, 30, 30)
@@ -348,13 +358,17 @@ fn tab(ui: &mut egui::Ui, text: egui::RichText, shown: bool, alert: bool, hover:
             egui::pos2(rect.left() + 1.0, rect.bottom() - 1.0),
             egui::pos2(rect.right() - 1.0, rect.bottom() + 2.0),
         );
-        // Above the panel's own border line, which is drawn later.
-        ui.ctx()
-            .layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::unique("tab_join"),
-            ))
-            .rect_filled(bottom, 0.0, fill);
+        // Painted after the top panel, over its border line but on the
+        // same layer, so windows such as Settings stay on top. Only the
+        // part of the tab that is scrolled into view.
+        let clip = ui.clip_rect();
+        let bottom = egui::Rect::from_x_y_ranges(
+            bottom.left().max(clip.left())..=bottom.right().min(clip.right()),
+            bottom.y_range(),
+        );
+        if bottom.width() > 0.0 {
+            *join = Some((bottom, fill));
+        }
     }
     if matches!(click, TabClick::None) {
         if resp.clicked() {
@@ -404,9 +418,13 @@ impl eframe::App for GreptailApp {
             top: 4,
             bottom: 0,
         });
+        self.tab_join = None;
         egui::Panel::top("top_bar")
             .frame(frame)
             .show(ui, |ui| self.top_bar(ui));
+        if let Some((rect, fill)) = self.tab_join {
+            ui.painter().rect_filled(rect, 0.0, fill);
+        }
         if let Some(g) = self.searches.get_mut(self.search) {
             g.wrap = self.wrap;
             g.show_viewer = self.show_viewer;
