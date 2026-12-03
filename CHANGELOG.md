@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- One kind of tab. With no search text a tab follows the files its form
+  picks out (tail); with text it searches them. Pick files with the new
+  **File…** button (fills in the folder and file names), type a file path,
+  or narrow a folder with file names (up to 20 files). Several files get a
+  tab each plus All files. Replaces the separate file tabs and Open file….
+- The top bar is now just the tabs, a **+** for a new tab (Ctrl+T; Ctrl+W
+  closes) and Settings. **Highlighting…** moved next to Wrap above the
+  lines. The Search button is gone: searches run as you type, and Enter or
+  F5 runs one again at once.
+- All tabs are remembered between runs, not just the last search. Files
+  followed with an older version come back as a tab.
 - Searches run by themselves as you change the text, folder, file names or
   options, a moment after you stop typing. Search (or Enter) runs it again
   at once. History records a search once it has stayed put for 2 seconds.

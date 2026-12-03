@@ -4,6 +4,7 @@
 mod app;
 mod encoding;
 mod export;
+mod follow;
 mod grep_ui;
 mod highlight;
 mod live;

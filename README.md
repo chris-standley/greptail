@@ -45,7 +45,7 @@ the built-in macOS sounds such as Ping or Glass); **Test** plays it.
 **Text size** makes all text and controls smaller or larger (75% to 250%).
 Ctrl + and Ctrl − (Cmd on a Mac) do the same anywhere, and Ctrl 0 resets.
 
-Settings (search options, history, highlighting rules, open tail files,
+Settings (search options, history, highlighting rules, open tabs,
 editor, encoding, text size, alert sound, window size) are saved in the user's application data folder:
 `%APPDATA%\Greptail\data` on Windows and
 `~/Library/Application Support/Greptail` on macOS.
@@ -57,8 +57,8 @@ example on a USB stick or a shared tools folder.
 
 ## Opening files from outside
 
-Give Greptail files or a folder when it starts: files open in file tabs, and
-a folder becomes the folder of the search tab.
+Give Greptail files or a folder when it starts: files are followed in a new
+tab, and a folder becomes the folder to search.
 
 ```
 greptail app.log other.log
@@ -89,13 +89,17 @@ cargo run --release
 
 ## Features
 
-Everything happens in one window with one row of tabs: each search is a tab
-(🔍), and each file you follow is a tab. **New search** opens a search tab,
-**Open file…** opens file tabs, and
-**Highlighting…** edits the colours and alerts that every tab uses. A tab
-that got new lines while you were looking at another one turns bold.
+Everything happens in one window with one row of tabs. **+** (or Ctrl+T)
+opens a new tab and Ctrl+W closes one. Every tab has the same form: with
+search text it searches the files (🔍), and with no search text it follows
+the files the form picks out as they grow (📄). So to tail a log, pick it
+with **File…** (the folder and file name are filled in for you) and leave
+**Search for** empty; type text to search it instead, and clear the text to
+go back to following it. **Highlighting…**, next to Wrap above the lines,
+edits the colours and alerts that every tab uses. A tab that got new lines
+while you were looking at another one turns bold.
 
-### Search tabs (grep)
+### Searching (grep)
 
 The form reads from the top down: where to search (folder, subfolders,
 inside .gz and .zip), which files (name patterns, then size and date, folded
@@ -103,8 +107,8 @@ away until you need them), then what to search for and how.
 
 Results update as you type: change the text, the folder, the file names or
 any option and the search runs again by itself a moment after you stop.
-**Search** (or Enter) runs it again straight away, which also picks up
-files that changed since.
+Enter (or F5) runs it again straight away, which also picks up files that
+changed since. There is no Search button.
 
 - Search one or more folders (separate them with `;`) or single files.
 - Plain text or regular expression; match case; whole word; list the lines
@@ -177,11 +181,16 @@ the viewer so the results fill the tab; the choice is remembered.
 
 **Wrap** (in search and file tabs) wraps long lines instead of cutting them off.
 
-### File tabs (tail)
+### Following files (tail)
 
-- Follow several files at once, one tab each. Open them with **Open file…**
-  or drop them onto the window; they reopen the next time Greptail starts.
-  Dropping a folder onto the window puts it in the search tab's **In folder**.
+- Leave **Search for** empty and pick files: **File…** (choose one or more),
+  a file path typed into **In folder**, or file names such as `*.log` that
+  narrow the folder down (up to 20 files). A bare folder is not followed:
+  that is for searching. New files that match turn up within a few seconds.
+- Several files get a tab each under the form, plus **All files**, which
+  interleaves their new lines as they arrive.
+- Dropping files onto the window follows them in a new tab; dropping a
+  folder puts it in **In folder**. Tabs reopen the next time Greptail starts.
 - New lines show up within a quarter of a second, and the view stays at the
   end while **Follow** is on (scroll up to read back; scroll to the end to
   resume).
@@ -196,9 +205,9 @@ the viewer so the results fill the tab; the choice is remembered.
   lines are kept per file; line numbers stay correct.
 - **Filter** a file down to the lines that contain a text or regex, or to
   the lines that don't. New lines are filtered as they arrive.
-- **All files** (shown once two or more files are open) adds a tab that
-  interleaves new lines from every open file as they arrive, with a File
-  column. Filter, Find, highlighting and double-click work there too.
+- **All files** interleaves new lines from every followed file as they
+  arrive, with a File column (closed, it comes back with the All files
+  button). Filter, Find, highlighting and double-click work there too.
 - **Line** (Ctrl+G) jumps to a line number.
 - **Find** jumps to the next/previous matching line (Enter or F3, with Shift
   to go back) and highlights the matches. Finding turns Follow off so the
@@ -211,8 +220,9 @@ the viewer so the results fill the tab; the choice is remembered.
 
 Ctrl on Windows, Cmd on a Mac.
 
-| Keys | Search tab | File tab |
+| Keys | Searching | Following |
 | --- | --- | --- |
+| Ctrl+T, Ctrl+W | New tab, close tab | New tab, close tab |
 | Ctrl+F | Go to the search box | Go to the Find box |
 | Enter / F5 | Search again now | Find next (Enter in Find) |
 | Esc | Stop the search | |
