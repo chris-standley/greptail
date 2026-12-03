@@ -31,6 +31,17 @@ pub struct LineBuffer {
     view: Vec<u64>,
     /// Index into `view` of the first entry still in `lines`.
     view_start: usize,
+    /// Rough memory used by `lines`, from `line_cost`.
+    bytes: usize,
+}
+
+/// Most memory one tab's lines may use; older lines are dropped past this,
+/// so a log with very long lines can't use up the machine's memory.
+pub const MAX_BYTES: usize = 128 * 1024 * 1024;
+
+/// Memory one held line uses: its text plus bookkeeping.
+fn line_cost(text: &str) -> usize {
+    text.len() + 48
 }
 
 impl LineBuffer {
@@ -100,15 +111,30 @@ impl LineBuffer {
         {
             self.view.push(number);
         }
+        self.bytes += line_cost(&text);
         self.lines.push_back((number, text));
     }
 
-    /// Drops the oldest lines so at most `max` remain.
+    /// Drops the oldest lines so at most `max` remain, using at most
+    /// `MAX_BYTES` of memory.
     pub fn trim(&mut self, max: usize) {
-        let excess = self.lines.len().saturating_sub(max);
+        self.trim_to(max, MAX_BYTES);
+    }
+
+    fn trim_to(&mut self, max: usize, max_bytes: usize) {
+        let mut excess = self.lines.len().saturating_sub(max);
+        let mut bytes = self.bytes;
+        for (_, text) in self.lines.iter().take(excess) {
+            bytes -= line_cost(text);
+        }
+        while bytes > max_bytes && excess < self.lines.len() {
+            bytes -= line_cost(&self.lines[excess].1);
+            excess += 1;
+        }
         if excess == 0 {
             return;
         }
+        self.bytes = bytes;
         self.lines.drain(..excess);
         let first = self.lines.front().map_or(u64::MAX, |l| l.0);
         while self.view.get(self.view_start).is_some_and(|&n| n < first) {
@@ -123,6 +149,7 @@ impl LineBuffer {
 
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.bytes = 0;
         self.view.clear();
         self.view_start = 0;
     }
@@ -237,6 +264,19 @@ mod tests {
         assert_eq!(shown(&b), [3, 5]);
         b.trim(0);
         assert_eq!(b.len(), 0);
+    }
+
+    #[test]
+    fn trimming_keeps_memory_bounded() {
+        let mut b = buffer(&["aaaa", "bb", "cccccc", "d"]);
+        let cost = |t: &str| line_cost(t);
+        b.trim_to(10, cost("cccccc") + cost("d"));
+        assert_eq!(b.total(), 2);
+        assert_eq!(b.get(0).map(|l| l.0), Some(3));
+        assert_eq!(b.bytes, cost("cccccc") + cost("d"));
+        b.trim_to(10, 0);
+        assert_eq!(b.total(), 0);
+        assert_eq!(b.bytes, 0);
     }
 
     #[test]

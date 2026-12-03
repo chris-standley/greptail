@@ -48,6 +48,10 @@ pub struct Tailer {
     decoder: Option<Decoder>,
     /// Text after the last newline, waiting for the line to be finished.
     pending: String,
+    /// Encoding in use, set with the decoder.
+    encoding: &'static Encoding,
+    /// After a jump: drop text up to the next newline, the rest of a cut line.
+    skip_partial: bool,
     lines_seen: u64,
     started: bool,
     failing: bool,
@@ -67,6 +71,8 @@ impl Tailer {
             fingerprint: Vec::new(),
             decoder: None,
             pending: String::new(),
+            encoding: UTF_8,
+            skip_partial: false,
             lines_seen: 0,
             started: false,
             failing: false,
@@ -115,17 +121,21 @@ impl Tailer {
 
         let initial = !self.started;
         if self.decoder.is_none() {
-            let (encoding, utf16) = match head.as_slice() {
-                [0xFF, 0xFE, ..] => (UTF_16LE, true),
-                [0xFE, 0xFF, ..] => (UTF_16BE, true),
-                _ => (self.fallback, false),
+            let encoding = match head.as_slice() {
+                [0xFF, 0xFE, ..] => UTF_16LE,
+                [0xFE, 0xFF, ..] => UTF_16BE,
+                _ => self.fallback,
             };
+            self.encoding = encoding;
             self.decoder = Some(Encoding::new_decoder_with_bom_removal(encoding));
-            if initial && !utf16 && len > self.initial_bytes {
-                self.skip_to_tail(&mut file, len)?;
-            }
         }
         self.started = true;
+
+        // Never hold more than `initial_bytes` of new text at once: on first
+        // open, after the file was replaced by a big one, or when far behind.
+        if len.saturating_sub(self.offset) > self.initial_bytes {
+            self.skip_to(&mut file, len - self.initial_bytes)?;
+        }
 
         while self.offset < len {
             let want = (len - self.offset).min(MAX_READ);
@@ -150,44 +160,47 @@ impl Tailer {
         Ok(updates)
     }
 
-    /// Starts reading near the end of a big file, at a line boundary, and
-    /// counts the lines skipped so line numbers stay right.
-    fn skip_to_tail(&mut self, file: &mut File, len: u64) -> io::Result<()> {
-        let start = len - self.initial_bytes;
-        file.seek(SeekFrom::Start(0))?;
-        let mut skipped = 0u64;
-        let mut remaining = start;
+    /// Jumps ahead to `target` without keeping the text in between, and
+    /// counts the lines passed so line numbers stay right. Reading resumes at
+    /// the start of the next whole line.
+    fn skip_to(&mut self, file: &mut File, target: u64) -> io::Result<()> {
+        file.seek(SeekFrom::Start(self.offset))?;
+        let utf16 = self.encoding == UTF_16LE || self.encoding == UTF_16BE;
+        let mut newlines = 0u64;
+        let mut ends_line = self.pending.is_empty() && !self.skip_partial;
+        let mut remaining = target - self.offset;
         let mut buf = vec![0; 1024 * 1024];
-        let mut last_byte = b'\n';
+        let mut text = String::new();
         while remaining > 0 {
             let want = remaining.min(buf.len() as u64) as usize;
             let n = file.read(&mut buf[..want])?;
             if n == 0 {
                 break;
             }
-            skipped += memchr::memchr_iter(b'\n', &buf[..n]).count() as u64;
-            last_byte = buf[n - 1];
             remaining -= n as u64;
-        }
-        self.offset = start;
-        self.lines_seen = skipped;
-        if last_byte != b'\n' {
-            // Drop the rest of the line we landed in.
-            let mut chunk = vec![0; 64 * 1024];
-            loop {
-                let n = file.read(&mut chunk)?;
-                if n == 0 {
-                    self.offset = len;
-                    break;
+            if utf16 {
+                // Keep decoding so a character split across the jump stays whole.
+                let decoder = self.decoder.as_mut().expect("decoder set before reading");
+                text.clear();
+                text.reserve(decoder.max_utf8_buffer_length(n).unwrap_or(n * 3));
+                let _ = decoder.decode_to_string(&buf[..n], &mut text, false);
+                newlines += memchr::memchr_iter(b'\n', text.as_bytes()).count() as u64;
+                if let Some(&last) = text.as_bytes().last() {
+                    ends_line = last == b'\n';
                 }
-                if let Some(i) = memchr::memchr(b'\n', &chunk[..n]) {
-                    self.offset += i as u64 + 1;
-                    self.lines_seen += 1;
-                    break;
-                }
-                self.offset += n as u64;
+            } else {
+                // Every other encoding writes a newline as the byte 0x0A.
+                newlines += memchr::memchr_iter(b'\n', &buf[..n]).count() as u64;
+                ends_line = buf[n - 1] == b'\n';
             }
         }
+        if !utf16 {
+            self.decoder = Some(self.encoding.new_decoder_without_bom_handling());
+        }
+        self.offset = target - remaining;
+        self.lines_seen += newlines;
+        self.pending.clear();
+        self.skip_partial = !ends_line;
         Ok(())
     }
 
@@ -200,6 +213,17 @@ impl Tailer {
                 .unwrap_or(bytes.len() * 3),
         );
         let _ = decoder.decode_to_string(bytes, &mut text, false);
+        if self.skip_partial {
+            // The rest of the line a jump landed in; it counts as one line.
+            match text.find('\n') {
+                Some(i) => {
+                    text.drain(..=i);
+                    self.skip_partial = false;
+                    self.lines_seen += 1;
+                }
+                None => return Vec::new(),
+            }
+        }
         let mut lines: Vec<String> = text
             .split('\n')
             .map(|l| cap_line(l.strip_suffix('\r').unwrap_or(l)).to_owned())
@@ -213,6 +237,7 @@ impl Tailer {
         self.fingerprint.clear();
         self.decoder = None;
         self.pending.clear();
+        self.skip_partial = false;
         self.lines_seen = 0;
     }
 }
@@ -244,6 +269,7 @@ pub fn spawn(
 ) {
     let mut tailer = Tailer::new(path).with_encoding(encoding);
     std::thread::spawn(move || {
+        crate::system::lower_thread_priority();
         while !stop.load(Ordering::Relaxed) {
             let updates = tailer.poll();
             if !updates.is_empty() {
@@ -444,6 +470,50 @@ mod tests {
         assert_eq!(got.len(), 4);
         assert_eq!(got[0], (97, "line 097".into(), true));
         assert_eq!(got[3], (100, "line 100".into(), true));
+    }
+
+    #[test]
+    fn big_utf16_file_loads_only_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("w.log");
+        let mut bytes = vec![0xFF, 0xFE];
+        let content: String = (1..=100).map(|i| format!("lïne {i:03}\n")).collect();
+        for unit in content.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(&p, &bytes).unwrap();
+        // Each line is 18 bytes; 81 bytes is mid-character and mid-line.
+        let mut t = Tailer::with_initial_bytes(&p, 81);
+        let got = lines(&t.poll());
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got[0], (97, "lïne 097".into(), true));
+        assert_eq!(got[3], (100, "lïne 100".into(), true));
+    }
+
+    #[test]
+    fn a_huge_burst_or_replacement_keeps_only_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.log");
+        fs::write(&p, "line 001\npart").unwrap();
+        let mut t = Tailer::with_initial_bytes(&p, 40);
+        assert_eq!(lines(&t.poll()), [(1, "line 001".into(), true)]);
+        // The partial "part" line ends in the burst and is line 2.
+        let burst: String = (3..=100).map(|i| format!("line {i:03}\n")).collect();
+        append(&p, format!("ial\n{burst}").as_bytes());
+        let got = lines(&t.poll());
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got[0], (97, "line 097".into(), false));
+        assert_eq!(got[3], (100, "line 100".into(), false));
+
+        // Replaced by a different, bigger file: start again near its end.
+        let content: String = (1..=200).map(|i| format!("next {i:03}\n")).collect();
+        fs::write(&p, &content).unwrap();
+        let u = t.poll();
+        assert_eq!(u[0], Update::Reset);
+        let got = lines(&u);
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got[3].0, 200);
+        assert_eq!(got[3].1, "next 200");
     }
 
     #[test]
