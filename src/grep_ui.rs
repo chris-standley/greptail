@@ -157,6 +157,13 @@ struct Running {
     started: Instant,
 }
 
+impl Drop for Running {
+    /// A search that is replaced, or whose tab is closed, stops at once.
+    fn drop(&mut self) {
+        self.progress.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 pub struct GrepView {
     pub opts: SearchOptions,
