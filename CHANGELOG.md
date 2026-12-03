@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (first release)
 
 - Following files: the Find, Filter and Jump to line row is folded away
   under a **Find, filter and jump to** button; Ctrl+F and Ctrl+G unfold it.
