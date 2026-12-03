@@ -7,6 +7,7 @@ mod export;
 mod grep_ui;
 mod highlight;
 mod live;
+mod look;
 mod newest;
 mod portable;
 mod rules_ui;

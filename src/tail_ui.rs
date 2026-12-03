@@ -761,6 +761,7 @@ impl TailView {
         let mono = egui::TextStyle::Monospace.resolve(ui.style());
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
         let text_color = ui.visuals().text_color();
+        let selected_color = ui.visuals().selection.stroke.color;
 
         if !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
@@ -830,7 +831,11 @@ impl TailView {
                     } else {
                         highlighting.compiled.style_for(text)
                     };
-                    let color = style.map_or(text_color, |s| s.text);
+                    let color = if selected {
+                        selected_color
+                    } else {
+                        style.map_or(text_color, |s| s.text)
+                    };
                     let paint = |ui: &egui::Ui| {
                         if let Some(s) = style {
                             ui.painter().rect_filled(

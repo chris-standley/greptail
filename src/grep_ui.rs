@@ -53,6 +53,13 @@ fn save_search(saved: &mut Vec<SavedSearch>, name: &str, opts: &SearchOptions) {
     saved.sort_by_key(|s| s.name.to_lowercase());
 }
 
+/// How long the form must stay unchanged before the search runs by itself.
+const LIVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// How long a search's texts must stay unchanged to go into the history, so
+/// half-typed words don't.
+const HISTORY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn remember(list: &mut Vec<String>, value: &str) {
     if value.trim().is_empty() {
         return;
@@ -155,6 +162,8 @@ pub struct GrepView {
     pub opts: SearchOptions,
     /// Wrap long lines in the results table.
     pub wrap: bool,
+    /// Show the file around the selected result under the table.
+    pub show_viewer: bool,
     wrap_state: crate::wrap::Wrap,
     pub history: History,
     pub saved: Vec<SavedSearch>,
@@ -187,6 +196,14 @@ pub struct GrepView {
     without: bool,
     /// A file the user asked to follow in Tail; the app takes it.
     pub follow_request: Option<PathBuf>,
+    /// The search options last run (or tried), the ones last seen in the
+    /// form, and when they last changed: a search starts by itself once the
+    /// form has been still for `LIVE_DELAY`.
+    started: Option<SearchOptions>,
+    seen: Option<SearchOptions>,
+    changed_at: Option<Instant>,
+    /// When the running search's texts go into the history.
+    record_at: Option<Instant>,
     /// Keep adding new matching lines after the search finishes.
     live_on: bool,
     live: Option<(crate::live::Live, Receiver<SearchEvent>)>,
@@ -213,10 +230,18 @@ pub struct GrepView {
 
 impl GrepView {
     pub fn new(opts: SearchOptions, history: History) -> Self {
+        let key = SearchOptions {
+            encoding: String::new(),
+            ..opts.clone()
+        };
         Self {
+            // Restored options wait for a change (or Search) before running.
+            started: Some(key.clone()),
+            seen: Some(key),
             opts,
             history,
             live_on: true,
+            show_viewer: true,
             ..Default::default()
         }
     }
@@ -308,13 +333,59 @@ impl GrepView {
         }
     }
 
+    /// The options that decide what a search finds (not the encoding, which
+    /// comes from Settings).
+    fn search_key(&self) -> SearchOptions {
+        SearchOptions {
+            encoding: String::new(),
+            ..self.opts.clone()
+        }
+    }
+
+    /// Runs the search by itself once the form has stayed unchanged for a
+    /// moment, stopping one that is still running. Remembers the texts in
+    /// the history once they have been left alone for a while.
+    fn auto_search(&mut self, ctx: &egui::Context) {
+        let key = self.search_key();
+        if self.started.as_ref() == Some(&key) {
+            self.changed_at = None;
+            if self.record_at.is_some_and(|t| t.elapsed() >= HISTORY_DELAY) {
+                self.history.record(&self.opts);
+                self.record_at = None;
+            } else if self.record_at.is_some() {
+                ctx.request_repaint_after(HISTORY_DELAY);
+            }
+            return;
+        }
+        if self.seen.as_ref() != Some(&key) {
+            self.seen = Some(key);
+            self.changed_at = Some(Instant::now());
+        }
+        let Some(changed) = self.changed_at else {
+            return;
+        };
+        if changed.elapsed() < LIVE_DELAY {
+            ctx.request_repaint_after(LIVE_DELAY);
+            return;
+        }
+        self.changed_at = None;
+        if self.opts.pattern.is_empty() {
+            self.form_error = None;
+            return;
+        }
+        self.stop();
+        self.start(ctx);
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
+        self.started = Some(self.search_key());
+        self.seen = self.started.clone();
         if let Err(e) = search::validate(&self.opts) {
             self.form_error = Some(e);
             return;
         }
         self.form_error = None;
-        self.history.record(&self.opts);
+        self.record_at = Some(Instant::now());
         self.opts.encoding = self.encoding.clone();
         self.files.clear();
         self.rows.clear();
@@ -577,6 +648,10 @@ impl GrepView {
 
     /// The file around the selected result, in a pane under the table.
     fn viewer_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.show_viewer {
+            self.viewer = None;
+            return;
+        }
         let Some(r) = self.selected.and_then(|i| self.rows.get(i)) else {
             self.viewer = None;
             return;
@@ -592,8 +667,10 @@ impl GrepView {
         if !reuse {
             self.viewer = Some(Viewer::new(source, line, title, &self.encoding, ui.ctx()));
         }
-        if let Some(v) = &mut self.viewer {
-            v.ui(ui, self.view_matcher.as_ref());
+        if let Some(v) = &mut self.viewer
+            && v.ui(ui, self.view_matcher.as_ref())
+        {
+            self.show_viewer = false;
         }
     }
 
@@ -852,8 +929,13 @@ impl GrepView {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
         ui.add_space(4.0);
-        if submit && !running {
+        if submit {
+            self.stop();
             self.start(ui.ctx());
+            self.history.record(&self.opts);
+            self.record_at = None;
+        } else {
+            self.auto_search(ui.ctx());
         }
     }
 
@@ -1107,6 +1189,8 @@ impl GrepView {
             });
             ui.checkbox(&mut self.wrap, "Wrap")
                 .on_hover_text("Wrap long lines instead of cutting them off");
+            ui.checkbox(&mut self.show_viewer, "Show file")
+                .on_hover_text("Show the file around the selected line under the results");
             if ui
                 .checkbox(&mut self.live_on, "Live")
                 .on_hover_text(
@@ -1254,6 +1338,7 @@ impl GrepView {
         let highlight_bg = MATCH_BG;
         let text_color = ui.visuals().text_color();
         let weak_color = ui.visuals().weak_text_color();
+        let selected_color = ui.visuals().selection.stroke.color;
 
         let wrap = self.wrap;
         let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -1316,7 +1401,9 @@ impl GrepView {
                     } else {
                         highlighting.compiled.style_for(&r.line.text)
                     };
-                    let text_color = if r.line.context && style.is_none() {
+                    let text_color = if selected {
+                        selected_color
+                    } else if r.line.context && style.is_none() {
                         weak_color
                     } else {
                         style.map_or(text_color, |s| s.text)

@@ -21,6 +21,7 @@ const ENCODING_KEY: &str = "encoding";
 const ZOOM_KEY: &str = "zoom";
 const SOUND_KEY: &str = "alert_sound";
 const WRAP_KEY: &str = "wrap";
+const SHOW_FILE_KEY: &str = "show_file";
 
 /// Text size steps offered in Settings, as zoom factors.
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
@@ -48,6 +49,7 @@ pub struct GreptailApp {
     /// Settings for new search tabs.
     file_sort: FileSort,
     wrap: bool,
+    show_viewer: bool,
     /// Command that opens a file at a line, e.g. `code -g {file}:{line}`.
     editor: String,
     /// Encoding label for files without a byte-order mark.
@@ -65,6 +67,7 @@ impl GreptailApp {
     /// `paths` come from the command line: files open in Tail, a folder
     /// becomes the Grep folder.
     pub fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
+        crate::look::apply(&cc.egui_ctx);
         let storage = cc.storage;
         let opts = storage
             .and_then(|s| eframe::get_value::<SearchOptions>(s, GREP_OPTIONS_KEY))
@@ -125,6 +128,9 @@ impl GreptailApp {
                 .and_then(|s| eframe::get_value(s, GREP_FILE_SORT_KEY))
                 .unwrap_or_default(),
             wrap,
+            show_viewer: storage
+                .and_then(|s| eframe::get_value(s, SHOW_FILE_KEY))
+                .unwrap_or(true),
             editor,
             zoom,
             sound,
@@ -315,6 +321,7 @@ impl eframe::App for GreptailApp {
             Mode::Grep => {
                 if let Some(g) = self.searches.get_mut(self.search) {
                     g.wrap = wrap;
+                    g.show_viewer = self.show_viewer;
                     g.history = std::mem::take(&mut self.history);
                     g.saved = std::mem::take(&mut self.saved);
                     g.ui(ui, &self.highlighting);
@@ -322,6 +329,7 @@ impl eframe::App for GreptailApp {
                     self.saved = std::mem::take(&mut g.saved);
                     self.file_sort = g.file_sort;
                     self.wrap = g.wrap;
+                    self.show_viewer = g.show_viewer;
                 } else {
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.centered_and_justified(|ui| {
@@ -379,6 +387,7 @@ impl eframe::App for GreptailApp {
         eframe::set_value(storage, ZOOM_KEY, &self.zoom);
         eframe::set_value(storage, SOUND_KEY, &self.sound);
         eframe::set_value(storage, WRAP_KEY, &self.wrap);
+        eframe::set_value(storage, SHOW_FILE_KEY, &self.show_viewer);
     }
 }
 
