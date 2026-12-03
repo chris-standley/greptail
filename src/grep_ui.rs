@@ -18,6 +18,7 @@ use crate::rules_ui::Highlighting;
 use crate::search::{self, LineMatch, Progress, SearchEvent, SearchOptions, SearchSummary};
 use crate::system;
 use crate::tail_buffer::is_match;
+use crate::tail_ui::TailView;
 use crate::viewer::{self, Viewer};
 
 /// Recently used values, newest first.
@@ -201,7 +202,7 @@ pub struct GrepView {
     generation: u64,
     /// The last search listed files without a match rather than lines.
     without: bool,
-    /// A file the user asked to follow in Tail; the app takes it.
+    /// A file the user asked to follow; the app opens it in a new tab.
     pub follow_request: Option<PathBuf>,
     /// The search options last run (or tried), the ones last seen in the
     /// form, and when they last changed: a search starts by itself once the
@@ -235,7 +236,26 @@ pub struct GrepView {
     show_errors: bool,
     form_error: Option<String>,
     export_status: Option<Result<String, String>>,
+    /// With no search text: the files the form picks out, followed.
+    follow: Option<Follow>,
+    /// With no search text and nothing to follow: why.
+    follow_note: Option<String>,
+    /// The Highlighting… button was clicked; the app opens the editor.
+    pub open_highlighting: bool,
 }
+
+/// Files followed by a tab with no search text.
+struct Follow {
+    files: Vec<PathBuf>,
+    view: TailView,
+    /// When the folder was last looked at for new files, and whether it is
+    /// quick enough to keep looking.
+    checked: Instant,
+    recheck: bool,
+}
+
+/// How often a followed folder is looked at for new files.
+const FOLLOW_RECHECK: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl GrepView {
     pub fn new(opts: SearchOptions, history: History) -> Self {
@@ -243,10 +263,12 @@ impl GrepView {
             encoding: String::new(),
             ..opts.clone()
         };
+        // Restored options wait for a change (or Enter) before searching;
+        // with no search text, the files to follow are picked out at once.
+        let restored = (!opts.pattern.is_empty()).then_some(key);
         Self {
-            // Restored options wait for a change (or Search) before running.
-            started: Some(key.clone()),
-            seen: Some(key),
+            started: restored.clone(),
+            seen: restored,
             opts,
             history,
             live_on: true,
@@ -379,17 +401,97 @@ impl GrepView {
             return;
         }
         self.changed_at = None;
-        if self.opts.pattern.is_empty() {
-            self.form_error = None;
-            return;
-        }
         self.stop();
-        self.start(ctx);
+        if self.opts.pattern.is_empty() {
+            self.follow_files(ctx);
+        } else {
+            self.start(ctx);
+        }
+    }
+
+    /// With no search text: follows the files the form picks out, keeping
+    /// what is already followed if they are the same files.
+    fn follow_files(&mut self, ctx: &egui::Context) {
+        self.started = Some(self.search_key());
+        self.seen = self.started.clone();
+        self.form_error = None;
+        self.record_at = Some(Instant::now());
+        self.clear_results();
+        self.refresh_follow(ctx);
+    }
+
+    /// Picks out the files to follow again; new ones are added.
+    fn refresh_follow(&mut self, ctx: &egui::Context) {
+        let started = Instant::now();
+        let pick = crate::follow::pick(&self.opts);
+        let quick = started.elapsed() < std::time::Duration::from_millis(100);
+        self.follow_note = None;
+        match pick {
+            crate::follow::Pick::Files(files) if !files.is_empty() => {
+                if let Some(f) = &mut self.follow {
+                    f.checked = Instant::now();
+                    f.recheck = quick;
+                    if f.files == files {
+                        return;
+                    }
+                }
+                let view = TailView::following(&files, &self.encoding, self.wrap, ctx);
+                self.follow = Some(Follow {
+                    files,
+                    view,
+                    checked: Instant::now(),
+                    recheck: quick,
+                });
+                return;
+            }
+            crate::follow::Pick::Files(_) => {
+                self.follow_note = Some("No files here match the file names.".into());
+            }
+            crate::follow::Pick::Nothing => {
+                self.follow_note = Some(
+                    "Type text to search for, or pick a file (File…) to follow it as it grows."
+                        .into(),
+                );
+            }
+            crate::follow::Pick::TooMany(n) => {
+                self.follow_note = Some(format!(
+                    "{} files match. Narrow the file names to follow at most {}, \
+                     or type text to search them.",
+                    fmt_count(n as u64),
+                    crate::follow::MAX_FILES
+                ));
+            }
+            crate::follow::Pick::Error(e) => self.form_error = Some(e),
+        }
+        self.follow = None;
+    }
+
+    /// Forgets the last search's results.
+    fn clear_results(&mut self) {
+        self.files.clear();
+        self.rows.clear();
+        self.matches = 0;
+        self.errors.clear();
+        self.file_filter = None;
+        self.selected = None;
+        self.last = None;
+        self.generation += 1;
+        self.searched = None;
+        self.live = None;
+        self.viewer = None;
+        self.without = false;
+    }
+
+    /// Whether the tab follows files (or would) rather than searching.
+    fn following(&self) -> bool {
+        self.follow.is_some() || self.follow_note.is_some()
     }
 
     fn start(&mut self, ctx: &egui::Context) {
         self.started = Some(self.search_key());
         self.seen = self.started.clone();
+        self.follow = None;
+        self.follow_note = None;
         if let Err(e) = search::validate(&self.opts) {
             self.form_error = Some(e);
             return;
@@ -581,6 +683,15 @@ impl GrepView {
             crate::sound::alert();
         }
         self.new_texts.clear();
+        if let Some(f) = &mut self.follow {
+            f.view.poll(highlighting, shown);
+            if f.recheck && f.checked.elapsed() >= FOLLOW_RECHECK {
+                // New files in the folder are followed too.
+                self.refresh_follow(ctx);
+            } else if f.recheck {
+                ctx.request_repaint_after(FOLLOW_RECHECK);
+            }
+        }
         if shown {
             self.unseen = false;
         } else if self.rows.len() > before && self.last.is_some() {
@@ -590,17 +701,24 @@ impl GrepView {
 
     /// The tab's label: the text searched for, and how many lines matched.
     pub fn tab_name(&self) -> String {
-        let Some(text) = &self.searched else {
-            return "🔍 New search".into();
-        };
-        let mut text: String = text.chars().take(24).collect();
-        if self
-            .searched
-            .as_ref()
-            .is_some_and(|t| t.chars().count() > 24)
-        {
-            text.push('…');
+        if let Some(f) = &self.follow {
+            return match f.files.as_slice() {
+                [one] => format!(
+                    "📄 {}",
+                    one.file_name()
+                        .map_or_else(|| one.display().to_string(), |n| n.to_string_lossy().into())
+                ),
+                many => format!("📄 {} files", many.len()),
+            };
         }
+        let Some(full) = self.searched.as_ref() else {
+            return match self.opts.pattern.as_str() {
+                "" => "New tab".into(),
+                // A restored search that hasn't run yet.
+                p => format!("🔍 {}", short(p)),
+            };
+        };
+        let text = short(full);
         if self.running.is_some() {
             format!("🔍 {text} …")
         } else if self.without {
@@ -614,6 +732,10 @@ impl GrepView {
     }
 
     pub fn tab_hover(&self) -> String {
+        if let Some(f) = &self.follow {
+            let list: Vec<String> = f.files.iter().map(|p| p.display().to_string()).collect();
+            return format!("Following\n{}", list.join("\n"));
+        }
         match &self.searched {
             Some(t) => format!("Search for “{t}” in {}", self.opts.folders),
             None => "A search that hasn't run yet".into(),
@@ -622,12 +744,17 @@ impl GrepView {
 
     /// New matching lines arrived while another tab was shown.
     pub fn has_new_lines(&self) -> bool {
-        self.unseen
+        self.unseen || self.follow.as_ref().is_some_and(|f| f.view.has_unseen())
     }
 
-    /// Whether a search has run in this tab.
+    /// An alert rule matched a followed file's new line while not shown.
+    pub fn has_alert(&self) -> bool {
+        self.follow.as_ref().is_some_and(|f| f.view.has_alert())
+    }
+
+    /// Whether the tab is in use: it has searched or follows files.
     pub fn has_results(&self) -> bool {
-        self.searched.is_some()
+        self.searched.is_some() || self.follow.is_some()
     }
 
     /// Stops any running search, before the tab is closed.
@@ -638,9 +765,12 @@ impl GrepView {
     pub fn ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
         let ctx = ui.ctx().clone();
         self.update_shown();
-        self.handle_keys(&ctx);
-
         egui::Panel::top("grep_form").show(ui, |ui| self.form_ui(ui));
+        if self.following() {
+            self.follow_ui(ui, highlighting);
+            return;
+        }
+        self.handle_keys(&ctx);
         egui::Panel::bottom("grep_status").show(ui, |ui| self.status_ui(ui));
         self.viewer_ui(ui);
         egui::Panel::left("grep_files")
@@ -655,6 +785,38 @@ impl GrepView {
 
         if self.show_errors {
             self.errors_window(&ctx);
+        }
+    }
+
+    /// The followed files, with a tab for each when there are several.
+    fn follow_ui(&mut self, ui: &mut egui::Ui, highlighting: &Highlighting) {
+        let Some(f) = &mut self.follow else {
+            let note = self.follow_note.clone().unwrap_or_default();
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.weak(note);
+                });
+            });
+            return;
+        };
+        if f.view.tab_count() > 1 {
+            egui::Panel::top("follow_tabs").show(ui, |ui| {
+                ui.add_space(4.0);
+                egui::ScrollArea::horizontal()
+                    .id_salt("follow_tabs")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            f.view.tabs_ui(ui, true);
+                        });
+                    });
+                ui.add_space(2.0);
+            });
+        }
+        f.view.wrap = self.wrap;
+        f.view.ui(ui, highlighting);
+        self.wrap = f.view.wrap;
+        if std::mem::take(&mut f.view.open_highlighting) {
+            self.open_highlighting = true;
         }
     }
 
@@ -720,6 +882,7 @@ impl GrepView {
     fn form_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         let running = self.running.is_some();
+        let following = self.following();
         let mut submit = false;
         egui::Grid::new("grep_form_grid")
             .num_columns(2)
@@ -730,7 +893,7 @@ impl GrepView {
                     let r = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.opts.folders)
-                                .desired_width(ui.available_width() - 520.0)
+                                .desired_width(ui.available_width() - 560.0)
                                 .hint_text("Folder or file; separate several with ;"),
                         )
                         .on_hover_text("One or more folders or files, separated by ;");
@@ -738,17 +901,39 @@ impl GrepView {
                     if let Some(v) = history_button(ui, "hist_folders", &self.history.folders) {
                         self.opts.folders = v;
                     }
+                    let start_dir: Option<PathBuf> =
+                        search::split_list(&self.opts.folders).next().map(|p| {
+                            let p = Path::new(p);
+                            match p.parent() {
+                                Some(dir) if p.is_file() => dir.to_path_buf(),
+                                _ => p.to_path_buf(),
+                            }
+                        });
+                    let dialog = || match &start_dir {
+                        Some(dir) => rfd::FileDialog::new().set_directory(dir),
+                        None => rfd::FileDialog::new(),
+                    };
                     if ui
-                        .add_sized([80.0, 20.0], egui::Button::new("Browse…"))
+                        .button("Folder…")
+                        .on_hover_text("Choose a folder to search")
                         .clicked()
+                        && let Some(dir) = dialog().pick_folder()
                     {
-                        let mut dialog = rfd::FileDialog::new();
-                        if let Some(first) = search::split_list(&self.opts.folders).next() {
-                            dialog = dialog.set_directory(first);
-                        }
-                        if let Some(dir) = dialog.pick_folder() {
-                            self.opts.folders = dir.display().to_string();
-                        }
+                        self.opts.folders = dir.display().to_string();
+                    }
+                    if ui
+                        .button("File…")
+                        .on_hover_text(
+                            "Choose one or more files: the folder and file names are filled \
+                             in. With no search text, the files are followed as they grow.",
+                        )
+                        .clicked()
+                        && let Some(paths) = dialog().pick_files()
+                    {
+                        let picked = crate::follow::options_for(&paths, &self.opts);
+                        self.opts.folders = picked.folders;
+                        self.opts.include = picked.include;
+                        self.opts.subfolders = false;
                     }
                     ui.checkbox(&mut self.opts.subfolders, "Include subfolders");
                     ui.checkbox(&mut self.opts.archives, "Search inside .gz and .zip")
@@ -853,7 +1038,9 @@ impl GrepView {
                             }),
                     );
                     submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                    if !following
+                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+                    {
                         r.request_focus();
                     }
                     submit |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
@@ -863,19 +1050,13 @@ impl GrepView {
                     if let Some(v) = history_button(ui, "hist_pattern", &self.history.patterns) {
                         self.opts.pattern = v;
                     }
-                    if running {
-                        if ui
+                    if running
+                        && ui
                             .add_sized([80.0, 20.0], egui::Button::new("Stop"))
                             .on_hover_text("Stop searching (Esc)")
                             .clicked()
-                        {
-                            self.stop();
-                        }
-                    } else {
-                        submit |= ui
-                            .add_sized([80.0, 20.0], egui::Button::new("Search"))
-                            .on_hover_text("Search (Enter in a field, or F5)")
-                            .clicked();
+                    {
+                        self.stop();
                     }
                 });
                 ui.end_row();
@@ -943,7 +1124,11 @@ impl GrepView {
         ui.add_space(4.0);
         if submit {
             self.stop();
-            self.start(ui.ctx());
+            if self.opts.pattern.is_empty() {
+                self.follow_files(ui.ctx());
+            } else {
+                self.start(ui.ctx());
+            }
             self.history.record(&self.opts);
             self.record_at = None;
         } else {
@@ -1204,6 +1389,13 @@ impl GrepView {
             ui.checkbox(&mut self.show_viewer, "Show file")
                 .on_hover_text("Show the file around the selected line under the results");
             if ui
+                .button("Highlighting…")
+                .on_hover_text("Colour lines that match a text, and beep for some")
+                .clicked()
+            {
+                self.open_highlighting = true;
+            }
+            if ui
                 .checkbox(&mut self.live_on, "Live")
                 .on_hover_text(
                     "Keep adding lines that match as files grow, and search new files \
@@ -1220,9 +1412,9 @@ impl GrepView {
             ui.separator();
             ui.label("Within results:");
             let mut edit = egui::TextEdit::singleline(&mut self.refine.pattern)
-                .desired_width(180.0)
+                .desired_width(130.0)
                 .font(egui::TextStyle::Monospace)
-                .hint_text("Show only lines containing…");
+                .hint_text("Only lines with…");
             if self.refine_error.is_some() {
                 edit = edit.text_color(ui.visuals().error_fg_color);
             }
@@ -1511,7 +1703,16 @@ fn paint_style(ui: &egui::Ui, style: Option<Style>) {
     }
 }
 
-/// Whether a result's file can be followed in Tail: not compressed.
+/// The first 24 characters of a tab's search text.
+fn short(text: &str) -> String {
+    let mut out: String = text.chars().take(24).collect();
+    if text.chars().count() > 24 {
+        out.push('…');
+    }
+    out
+}
+
+/// Whether a result's file can be followed: not compressed.
 fn followable(path: &Path, shown: &Path) -> bool {
     path == shown
         && !path

@@ -105,10 +105,6 @@ impl Tab {
         tab
     }
 
-    fn is_file_tab(&self) -> bool {
-        !self.is_merged()
-    }
-
     /// For a numbered log, switches to a higher-numbered file once it is the
     /// newest. The lines of the old file are cleared.
     fn check_newest(&mut self) {
@@ -277,22 +273,45 @@ pub struct TailView {
     pub wrap: bool,
     wrap_state: crate::wrap::Wrap,
     active: usize,
-    /// Encoding label for files without a byte-order mark, from Settings.
-    pub encoding: String,
     goto: String,
     find: SearchOptions,
     /// `find` compiled, and the options it was compiled from.
     find_matcher: Option<(SearchOptions, Result<RegexMatcher, String>)>,
     find_status: Option<String>,
+    /// The Highlighting… button was clicked; the app opens the editor.
+    pub open_highlighting: bool,
 }
 
 impl TailView {
-    pub fn open_paths(&self) -> Vec<PathBuf> {
-        self.tabs
-            .iter()
-            .filter(|t| t.is_file_tab())
-            .map(|t| t.path.clone())
-            .collect()
+    /// Follows `paths`, with an "All files" tab first when there are several.
+    pub fn following(paths: &[PathBuf], encoding: &str, wrap: bool, ctx: &egui::Context) -> Self {
+        let mut view = Self {
+            wrap,
+            ..Default::default()
+        };
+        if paths.len() > 1 {
+            view.tabs.push(Tab::merged());
+        }
+        for p in paths {
+            view.tabs.push(Tab::open_file(p.clone(), encoding, ctx));
+        }
+        view.active = 0;
+        view
+    }
+
+    /// Number of tabs (files, plus "All files" if open).
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// New lines arrived in a tab that wasn't shown.
+    pub fn has_unseen(&self) -> bool {
+        self.tabs.iter().any(|t| t.unseen)
+    }
+
+    /// An alert rule matched in a tab that wasn't shown.
+    pub fn has_alert(&self) -> bool {
+        self.tabs.iter().any(|t| t.alerted)
     }
 
     pub fn has_merged(&self) -> bool {
@@ -308,20 +327,6 @@ impl TailView {
                 self.active = self.tabs.len() - 1;
             }
         }
-    }
-
-    /// Opens `path` in a new tab, or switches to it if it is already open.
-    pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if let Some(i) = self
-            .tabs
-            .iter()
-            .position(|t| t.is_file_tab() && t.path == path)
-        {
-            self.active = i;
-            return;
-        }
-        self.tabs.push(Tab::open_file(path, &self.encoding, ctx));
-        self.active = self.tabs.len() - 1;
     }
 
     /// Reads new lines for every tab. Call every frame, even when the Tail
@@ -427,7 +432,7 @@ impl TailView {
         egui::CentralPanel::default().show(ui, |ui| {
             if self.tabs.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.weak("Open a file to follow it, or drop files onto this window.");
+                    ui.weak("No files followed. Change the file names above to follow some again.");
                 });
                 return;
             }
@@ -564,23 +569,6 @@ impl TailView {
         }
     }
 
-    /// Open file…, for the app's top bar.
-    /// True if a tab was opened.
-    pub fn open_buttons(&mut self, ui: &mut egui::Ui) -> bool {
-        let before = (self.tabs.len(), self.active);
-        if ui
-            .button("Open file…")
-            .on_hover_text("Follow files as they grow")
-            .clicked()
-            && let Some(paths) = rfd::FileDialog::new().pick_files()
-        {
-            for p in paths {
-                self.open(p, ui.ctx());
-            }
-        }
-        before != (self.tabs.len(), self.active)
-    }
-
     fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -599,6 +587,13 @@ impl TailView {
             if !self.tabs.is_empty() {
                 ui.checkbox(&mut self.wrap, "Wrap")
                     .on_hover_text("Wrap long lines instead of cutting them off");
+            }
+            if ui
+                .button("Highlighting…")
+                .on_hover_text("Colour lines that match a text, and beep for some")
+                .clicked()
+            {
+                self.open_highlighting = true;
             }
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 ui.separator();
@@ -686,10 +681,6 @@ impl TailView {
             }
         }
         clicked
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
     }
 
     fn status_ui(&self, ui: &mut egui::Ui) {

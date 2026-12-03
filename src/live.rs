@@ -174,7 +174,7 @@ fn read_new(
 }
 
 /// Every plain file the search covers, with its size. Archives are left out.
-fn files(
+pub(crate) fn files(
     opts: &SearchOptions,
     include: Option<&globset::GlobSet>,
     exclude: Option<&globset::GlobSet>,

@@ -104,7 +104,7 @@ impl FileLimits {
         *self == Self::default()
     }
 
-    fn allows(&self, meta: &std::fs::Metadata, now: SystemTime) -> bool {
+    pub(crate) fn allows(&self, meta: &std::fs::Metadata, now: SystemTime) -> bool {
         let len = meta.len();
         if self.min_size.is_some_and(|m| len <= m) || self.max_size.is_some_and(|m| len >= m) {
             return false;
